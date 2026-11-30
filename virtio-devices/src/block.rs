@@ -213,6 +213,18 @@ impl BlockEpollHandler {
             return Err(ExecuteError::ReadOnly);
         }
 
+        if (matches!(request_type, RequestType::Discard)
+            && !has_feature(features, VIRTIO_BLK_F_DISCARD.into()))
+        {
+            return Err(ExecuteError::Unsupported(VIRTIO_BLK_T_DISCARD));
+        }
+
+        if (matches!(request_type, RequestType::WriteZeroes)
+            && !has_feature(features, VIRTIO_BLK_F_WRITE_ZEROES.into()))
+        {
+            return Err(ExecuteError::Unsupported(VIRTIO_BLK_T_WRITE_ZEROES));
+        }
+
         Ok(())
     }
 
@@ -284,9 +296,6 @@ impl BlockEpollHandler {
                 }
             };
 
-            // For virtio spec compliance
-            // "A device MUST set the status byte to VIRTIO_BLK_S_IOERR for a write request
-            // if the VIRTIO_BLK_F_RO feature if offered, and MUST NOT write any data."
             if let Err(e) = Self::check_request(self.acked_features, &request) {
                 warn!("Request check failed: {request:x?} {e:?}");
                 desc_chain
