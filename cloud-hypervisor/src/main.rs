@@ -39,10 +39,10 @@ use vmm::vm_config::FwCfgConfig;
 #[cfg(feature = "ivshmem")]
 use vmm::vm_config::IvshmemConfig;
 use vmm::vm_config::{
-    BalloonConfig, ConsoleConfig, DeviceConfig, DiskConfig, FsConfig, GenericVhostUserConfig,
-    LandlockConfig, NetConfig, NumaConfig, PciSegmentConfig, PlatformConfig, PmemConfig,
-    RateLimiterGroupConfig, RngConfig, RtcConfig, SerialConfig, TpmConfig, UserDeviceConfig,
-    VdpaConfig, VmConfig, VsockConfig,
+    BalloonConfig, ConsoleConfig, DeviceConfig, DiskConfig, DisplayConfig, FsConfig,
+    GenericVhostUserConfig, LandlockConfig, NetConfig, NumaConfig, PciSegmentConfig,
+    PlatformConfig, PmemConfig, RateLimiterGroupConfig, RngConfig, RtcConfig, SerialConfig,
+    TpmConfig, UserDeviceConfig, VdpaConfig, VmConfig, VsockConfig,
 };
 use vmm_sys_util::eventfd::EventFd;
 use vmm_sys_util::signal::block_signal;
@@ -312,6 +312,11 @@ fn get_cli_options_sorted(
             .help(DiskConfig::SYNTAX)
             .num_args(1..)
             .action(ArgAction::Append)
+            .group("vm-config"),
+        Arg::new("display")
+            .long("display")
+            .num_args(1)
+            .help(DisplayConfig::SYNTAX)
             .group("vm-config"),
         Arg::new("event-monitor")
             .long("event-monitor")
@@ -1185,6 +1190,7 @@ mod tests {
             pci_segments: None,
             platform: None,
             tpm: None,
+            display: None,
             preserved_fds: None,
             landlock_enable: false,
             landlock_rules: None,

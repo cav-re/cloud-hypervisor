@@ -113,6 +113,7 @@ use tracer::trace_scoped;
 use vfio_ioctls::VfioIommufd;
 use vfio_ioctls::{VfioContainer, VfioDevice, VfioDeviceFd, VfioOps};
 use virtio_devices::block::Error as VirtioBlockError;
+use virtio_devices::display::{DisplayStates, new_display};
 use virtio_devices::transport::{
     VIRTIO_CONFIG_BAR_INDEX, VIRTIO_SHM_BAR_INDEX, VirtioPciDevice, VirtioPciDeviceActivator,
     VirtioTransport,
@@ -203,6 +204,7 @@ const PMEM_DEVICE_NAME_PREFIX: &str = "_pmem";
 const VDPA_DEVICE_NAME_PREFIX: &str = "_vdpa";
 const VSOCK_DEVICE_NAME_PREFIX: &str = "_vsock";
 const WATCHDOG_DEVICE_NAME: &str = "__watchdog";
+const DISPLAY_DEVICE_NAMES: [&str; 3] = ["__gpu", "__keyboard", "__tablet"];
 const VFIO_DEVICE_NAME_PREFIX: &str = "_vfio";
 const VFIO_USER_DEVICE_NAME_PREFIX: &str = "_vfio_user";
 const VIRTIO_PCI_DEVICE_NAME_PREFIX: &str = "_virtio-pci";
@@ -305,6 +307,10 @@ pub enum DeviceManagerError {
     /// Cannot create virtio-watchdog device
     #[error("Cannot create virtio-watchdog device")]
     CreateVirtioWatchdog(#[source] io::Error),
+
+    /// Cannot create the display devices
+    #[error("Cannot create the display devices")]
+    CreateDisplay(#[source] io::Error),
 
     /// Cannot create serial manager
     #[error("Cannot create serial manager")]
@@ -2805,6 +2811,8 @@ impl DeviceManager {
         // Add virtio-watchdog device
         self.make_virtio_watchdog_devices(snapshot)?;
 
+        self.make_display_devices(snapshot)?;
+
         // Add vDPA devices if required
         self.make_vdpa_devices(snapshot)?;
 
@@ -3895,6 +3903,58 @@ impl DeviceManager {
             .insert(id.clone(), device_node!(id, virtio_watchdog_device));
 
         Ok(())
+    }
+
+    fn make_display_devices(&mut self, snapshot: Option<&Snapshot>) -> DeviceManagerResult<()> {
+        let Some(config) = self.config.lock().unwrap().display.clone() else {
+            return Ok(());
+        };
+        info!(
+            "Creating display devices: {}x{} on {}",
+            config.width,
+            config.height,
+            config.socket.display()
+        );
+        let [gpu, keyboard, tablet] = DISPLAY_DEVICE_NAMES;
+        let states = DisplayStates {
+            gpu: state_from_id(snapshot, gpu).map_err(DeviceManagerError::RestoreGetState)?,
+            keyboard: state_from_id(snapshot, keyboard)
+                .map_err(DeviceManagerError::RestoreGetState)?,
+            tablet: state_from_id(snapshot, tablet).map_err(DeviceManagerError::RestoreGetState)?,
+        };
+        let devices = new_display(
+            DISPLAY_DEVICE_NAMES.map(String::from),
+            config.width,
+            config.height,
+            &config.socket,
+            &self.seccomp_action,
+            &self.exit_evt,
+            &states,
+        )
+        .map_err(DeviceManagerError::CreateDisplay)?;
+        self.add_display_device(gpu, devices.gpu);
+        self.add_display_device(keyboard, devices.keyboard);
+        self.add_display_device(tablet, devices.tablet);
+        Ok(())
+    }
+
+    fn add_display_device<T>(&mut self, id: &str, device: T)
+    where
+        T: virtio_devices::VirtioDevice + Migratable + 'static,
+    {
+        let device = Arc::new(Mutex::new(device));
+        self.virtio_devices.push(MetaVirtioDevice {
+            virtio_device: Arc::clone(&device) as Arc<Mutex<dyn virtio_devices::VirtioDevice>>,
+            pci_common: PciDeviceCommonConfig {
+                id: Some(id.to_string()),
+                ..Default::default()
+            },
+            dma_handler: None,
+        });
+        self.device_tree.lock().unwrap().insert(
+            id.to_string(),
+            DeviceNode::new(id.to_string(), Some(device)),
+        );
     }
 
     fn make_vdpa_device(

@@ -1213,6 +1213,23 @@ impl ApplyLandlock for TpmConfig {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct DisplayConfig {
+    pub width: u32,
+    pub height: u32,
+    pub socket: PathBuf,
+}
+
+impl ApplyLandlock for DisplayConfig {
+    fn apply_landlock(&self, landlock: &mut Landlock) -> LandlockResult<()> {
+        if let Some(parent) = self.socket.parent() {
+            landlock.add_rule_with_access(parent, "w")?;
+        }
+        landlock.add_rule_with_access(&self.socket, "rw")?;
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct LandlockConfig {
     pub path: PathBuf,
     pub access: String,
@@ -1271,6 +1288,8 @@ pub struct VmConfig {
     pub pci_segments: Option<Box<[PciSegmentConfig]>>,
     pub platform: Option<PlatformConfig>,
     pub tpm: Option<TpmConfig>,
+    #[serde(default)]
+    pub display: Option<DisplayConfig>,
     // Preserved FDs are the ones that share the same life-time as its holding
     // VmConfig instance, such as FDs for creating TAP devices.
     // Preserved FDs will stay open as long as the holding VmConfig instance is
@@ -1373,6 +1392,10 @@ impl VmConfig {
 
         if let Some(tpm_config) = &self.tpm {
             tpm_config.apply_landlock(&mut landlock)?;
+        }
+
+        if let Some(display_config) = &self.display {
+            display_config.apply_landlock(&mut landlock)?;
         }
 
         if self.net.is_some() {
