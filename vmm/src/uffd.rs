@@ -75,6 +75,14 @@ pub(crate) struct UffdMsg {
 
 const _: () = assert!(size_of::<UffdMsg>() == 32);
 
+impl UffdMsg {
+    /// The range a `UFFD_EVENT_REMOVE` discarded, which `arg.remove` holds
+    /// where `arg.pagefault` holds the flags and the address.
+    pub(crate) fn removed(&self) -> (u64, u64) {
+        (self.pf_flags, self.pf_address)
+    }
+}
+
 /// Try to obtain a userfaultfd via /dev/userfaultfd (Linux 6.1+).
 ///
 /// This bypasses the capability and sysctl checks that gate the syscall,
@@ -173,7 +181,9 @@ pub(crate) fn register(
     Ok(reg.ioctls)
 }
 
-/// Resolve a page fault by copying data into the faulted address.
+/// Resolve a page fault by copying data into the faulted address. Fails
+/// with EAGAIN while a discard of guest memory waits for its remove event to
+/// be read.
 pub(crate) fn copy(fd: BorrowedFd<'_>, dst: u64, src: *const u8, len: u64) -> Result<(), Error> {
     let mut cp = UffdioCopy {
         dst,
@@ -182,7 +192,39 @@ pub(crate) fn copy(fd: BorrowedFd<'_>, dst: u64, src: *const u8, len: u64) -> Re
         mode: 0,
         copy: 0,
     };
-    loop {
+    // SAFETY: `cp` is a valid, correctly-sized struct for this ioctl.
+    let ret = unsafe {
+        libc::ioctl(
+            fd.as_raw_fd(),
+            userfaultfd::UFFDIO_COPY as libc::Ioctl,
+            &mut cp,
+        )
+    };
+    if ret < 0 {
+        return Err(Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Copies `len` bytes of whole pages into a missing range, taking a partial
+/// copy where it ended and skipping a page that is already present. Fails
+/// with EAGAIN as [`copy`] does.
+pub(crate) fn copy_run(
+    fd: BorrowedFd<'_>,
+    dst: u64,
+    src: *const u8,
+    len: u64,
+    page_size: u64,
+) -> Result<(), Error> {
+    let mut done = 0;
+    while done < len {
+        let mut cp = UffdioCopy {
+            dst: dst + done,
+            src: src as u64 + done,
+            len: len - done,
+            mode: 0,
+            copy: 0,
+        };
         // SAFETY: `cp` is a valid, correctly-sized struct for this ioctl.
         let ret = unsafe {
             libc::ioctl(
@@ -194,13 +236,20 @@ pub(crate) fn copy(fd: BorrowedFd<'_>, dst: u64, src: *const u8, len: u64) -> Re
         if ret >= 0 {
             return Ok(());
         }
-
         let error = Error::last_os_error();
-        if error.raw_os_error() != Some(libc::EAGAIN) {
-            return Err(error);
+        if cp.copy > 0 {
+            done += cp.copy as u64;
+            continue;
         }
-        thread::yield_now();
+        match error.raw_os_error() {
+            Some(libc::EEXIST) => {
+                wake(fd, dst + done, page_size)?;
+                done += page_size;
+            }
+            _ => return Err(error),
+        }
     }
+    Ok(())
 }
 
 /// Resolves a minor page fault by installing PTEs for a range.
@@ -325,6 +374,17 @@ pub(crate) trait UffdMemorySource: Send {
         page_idx: u64,
     ) -> Result<(), io::Error>;
 
+    /// Resolves `pages` pages from `page_idx` on, none of them present.
+    fn resolve_run(
+        &mut self,
+        uffd_fd: BorrowedFd<'_>,
+        range: &UffdRange,
+        page_idx: u64,
+        pages: u64,
+    ) -> Result<(), io::Error> {
+        (page_idx..page_idx + pages).try_for_each(|page| self.resolve(uffd_fd, range, page))
+    }
+
     fn requires_uffd_minor_mode(&self) -> bool;
 }
 
@@ -371,6 +431,28 @@ impl UffdMemorySource for FileUffdMemorySource {
             }
             Err(e) => Err(e),
         }
+    }
+
+    fn resolve_run(
+        &mut self,
+        uffd_fd: BorrowedFd<'_>,
+        range: &UffdRange,
+        page_idx: u64,
+        pages: u64,
+    ) -> Result<(), io::Error> {
+        let len = (pages * range.page_size) as usize;
+        if self.buf.len() < len {
+            self.buf.resize(len, 0);
+        }
+        self.file
+            .read_exact_at(&mut self.buf[..len], range.page_source_offset(page_idx))?;
+        copy_run(
+            uffd_fd,
+            range.page_addr(page_idx),
+            self.buf.as_ptr(),
+            len as u64,
+            range.page_size,
+        )
     }
 
     fn requires_uffd_minor_mode(&self) -> bool {

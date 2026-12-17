@@ -2626,7 +2626,7 @@ impl RequestHandler for Vmm {
     fn vm_snapshot(&mut self, destination_url: &str) -> result::Result<(), VmError> {
         match self.vm {
             VmOwnership::Owned(ref mut vm) => {
-                if vm.restoring() {
+                if !vm.finish_restore() {
                     return Err(VmError::VmRestoring);
                 }
                 // Drain console_info so that FDs are not reused

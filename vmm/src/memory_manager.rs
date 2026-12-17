@@ -71,7 +71,22 @@ struct UffdHandler {
     handle: thread::JoinHandle<()>,
     fault_socket_fd: Option<OwnedFd>,
     prefault_complete: Arc<AtomicBool>,
+    /// Set once the background prefault has finished or given up.
+    prefault_ended: Arc<AtomicBool>,
 }
+
+/// The most of a range the background prefault copies in one go.
+const PREFAULT_RUN_BYTES: u64 = 1 << 20;
+/// What a fault fills from its page on, and the most the background prefault
+/// copies in one go while the guest is faulting, so that a fault never waits
+/// long behind it.
+const FAULT_AROUND_BYTES: u64 = 64 << 10;
+/// How long after a fault the guest counts as faulting.
+const FAULT_BURST: time::Duration = time::Duration::from_millis(10);
+/// The blocks the background prefault collapses into transparent huge pages
+/// once every page of one is in.
+const HUGE_PAGE_BYTES: u64 = 2 << 20;
+const MADV_COLLAPSE: i32 = 25;
 
 pub const MEMORY_MANAGER_ACPI_SIZE: usize = 0x18;
 
@@ -1069,6 +1084,7 @@ impl MemoryManager {
                 o
             },
             source.requires_uffd_minor_mode(),
+            userfaultfd::UFFD_FEATURE_EVENT_REMOVE,
         )?
         else {
             return Ok(());
@@ -1131,8 +1147,12 @@ impl MemoryManager {
             Box::new(SocketUffdMemorySource::new(socket, shared_backing));
 
         // PageFault uses the GPA as the page identifier on the wire.
-        let Some(uffd) =
-            self.prepare_uffd(saved_regions, |r| r.gpa, source.requires_uffd_minor_mode())?
+        let Some(uffd) = self.prepare_uffd(
+            saved_regions,
+            |r| r.gpa,
+            source.requires_uffd_minor_mode(),
+            0,
+        )?
         else {
             return Ok(());
         };
@@ -1164,6 +1184,7 @@ impl MemoryManager {
         saved_regions: &MemoryRangeTable,
         mut source_offset_for: F,
         uffd_requires_minor_mode: bool,
+        events: u64,
     ) -> Result<Option<Uffd>, Error>
     where
         F: FnMut(&MemoryRange) -> u64,
@@ -1191,7 +1212,7 @@ impl MemoryManager {
             return Err(UffdError::UnalignedRanges.into());
         }
 
-        let uffd_fd = uffd::create(required_uffd_features).map_err(UffdError::Create)?;
+        let uffd_fd = uffd::create(required_uffd_features | events).map_err(UffdError::Create)?;
 
         let mut handler_ranges: Vec<UffdRange> = Vec::new();
 
@@ -1271,6 +1292,8 @@ impl MemoryManager {
         let (result_tx, result_rx) = mpsc::sync_channel(1);
         let prefault_complete = Arc::new(AtomicBool::new(false));
         let thread_prefault_complete = Arc::clone(&prefault_complete);
+        let prefault_ended = Arc::new(AtomicBool::new(false));
+        let thread_prefault_ended = Arc::clone(&prefault_ended);
         let handle = thread::Builder::new()
             .name("uffd-handler".to_string())
             .spawn(move || {
@@ -1283,8 +1306,10 @@ impl MemoryManager {
                         served_bitmap,
                         &ready_tx,
                         &thread_prefault_complete,
+                        &thread_prefault_ended,
                         background_fetch_pages,
                     );
+                    thread_prefault_ended.store(true, Ordering::Release);
 
                     if result.is_err() && thread_stop_event.read().is_ok() {
                         // Error during shutdown is expected
@@ -1322,6 +1347,7 @@ impl MemoryManager {
             handle,
             fault_socket_fd,
             prefault_complete,
+            prefault_ended,
         });
 
         Ok(())
@@ -1361,6 +1387,28 @@ impl MemoryManager {
                 _ => {}
             }
         }
+    }
+
+    /// What an on-demand restore's background prefault sets once it has
+    /// finished or given up, while one runs.
+    pub fn restore_prefault(&self) -> Option<Arc<AtomicBool>> {
+        self.uffd_handler
+            .as_ref()
+            .map(|h| Arc::clone(&h.prefault_ended))
+    }
+
+    /// Closes the userfaultfd of an on-demand restore whose prefault has
+    /// filled guest RAM, and with it the snapshot file. True once no restore
+    /// is in progress.
+    pub fn finish_restore(&mut self) -> bool {
+        if self
+            .uffd_handler
+            .as_ref()
+            .is_some_and(|h| h.prefault_complete.load(Ordering::Acquire))
+        {
+            self.stop_uffd_handler();
+        }
+        !self.restoring()
     }
 
     /// True while an on-demand (UFFD) restore is still faulting in guest RAM.
@@ -1404,6 +1452,7 @@ impl MemoryManager {
         served_bitmap: Vec<AtomicBitmap>,
         ready_tx: &SyncSender<()>,
         prefault_complete: &AtomicBool,
+        prefault_ended: &AtomicBool,
         background_fetch_pages: bool,
     ) -> Result<(), io::Error> {
         let vmm_uffd = &uffds[0];
@@ -1415,7 +1464,18 @@ impl MemoryManager {
 
         let pages_loading: Mutex<HashSet<(usize, u64)>> = Mutex::new(HashSet::new());
 
+        // Faults whose page could not be copied while a discard waited for
+        // its remove event to be read, retried once it has been.
+        let mut deferred: Vec<(usize, u64, bool)> = Vec::new();
         let mut prefault_active = background_fetch_pages && !ranges.is_empty();
+        let mut last_fault = time::Instant::now();
+        let mut collapse_at = (
+            0,
+            ranges
+                .first()
+                .map_or(0, |range| range.host_addr.next_multiple_of(HUGE_PAGE_BYTES)),
+        );
+        prefault_ended.store(!prefault_active, Ordering::Release);
         let mut source_failed = false;
         let mut range_idx = 0;
         let mut page_idx = 0;
@@ -1451,7 +1511,11 @@ impl MemoryManager {
         loop {
             // Block only when prefault is done; otherwise poll non-blocking
             // so we can advance prefault between faults.
-            let timeout = if prefault_active { 0 } else { -1 };
+            let timeout = if prefault_active || !deferred.is_empty() {
+                0
+            } else {
+                -1
+            };
             let num_events = match epoll::wait(epoll_fd, timeout, &mut events) {
                 Ok(n) => n,
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
@@ -1481,7 +1545,7 @@ impl MemoryManager {
                 }
             }
 
-            if let Some(idx) = ready_uffd {
+            let fault = if let Some(idx) = ready_uffd {
                 let fault_uffd = &uffds[idx];
                 // SAFETY: UffdMsg is a plain repr(C) struct, safe to zero-init.
                 let mut msg: uffd::UffdMsg = unsafe { zeroed() };
@@ -1507,13 +1571,31 @@ impl MemoryManager {
                     ));
                 }
 
+                if msg.event == userfaultfd::UFFD_EVENT_REMOVE {
+                    let (start, end) = msg.removed();
+                    Self::uffd_mark_removed(
+                        fault_uffd.ranges(),
+                        &served_bitmap,
+                        &pages_loading,
+                        start,
+                        end,
+                    );
+                    continue;
+                }
                 if msg.event != userfaultfd::UFFD_EVENT_PAGEFAULT {
                     continue;
                 }
+                Some((
+                    idx,
+                    msg.pf_address,
+                    msg.pf_flags & userfaultfd::UFFD_PAGEFAULT_FLAG_MINOR != 0,
+                ))
+            } else {
+                deferred.pop()
+            };
 
-                let fault_addr = msg.pf_address;
-                let minor_fault = msg.pf_flags & userfaultfd::UFFD_PAGEFAULT_FLAG_MINOR != 0;
-
+            if let Some((idx, fault_addr, minor_fault)) = fault {
+                let fault_uffd = &uffds[idx];
                 let (range_idx, page_idx) = fault_uffd.locate(fault_addr).ok_or_else(|| {
                     io::Error::other(format!(
                         "UFFD handler: fault at {fault_addr:#x} does not belong to any registered range",
@@ -1538,13 +1620,14 @@ impl MemoryManager {
                 }
 
                 let key = (range_idx, page_idx);
+                last_fault = time::Instant::now();
 
-                let served_minor = {
+                let (served_minor, run) = {
                     let mut loading = pages_loading.lock().unwrap();
                     let served = served_bitmap[range_idx].is_bit_set(page_idx as usize);
 
                     if served && minor_fault {
-                        true
+                        (true, 0)
                     } else if !loading.insert(key) {
                         // Another worker owns this page. The thread that's
                         // handling this page will call UFFDIO_COPY or
@@ -1561,7 +1644,20 @@ impl MemoryManager {
                             // The page has been discarded (ie. virtio-balloon)
                             served_bitmap[range_idx].reset_bit(page_idx as usize);
                         }
-                        false
+                        // Fill the pages after it too, which the guest is
+                        // likely to touch next.
+                        let mut run = 1;
+                        if !minor_fault && !source.requires_uffd_minor_mode() {
+                            let max_run = (FAULT_AROUND_BYTES / range.page_size).max(1);
+                            while run < max_run
+                                && page_idx + run < range.num_pages()
+                                && !served_bitmap[range_idx].is_bit_set((page_idx + run) as usize)
+                                && loading.insert((range_idx, page_idx + run))
+                            {
+                                run += 1;
+                            }
+                        }
+                        (false, run)
                     }
                 };
 
@@ -1585,18 +1681,25 @@ impl MemoryManager {
                     continue;
                 }
 
-                let result = source.resolve(fault_uffd.fd(), range, page_idx);
+                let result = source.resolve_run(fault_uffd.fd(), range, page_idx, run);
 
                 {
                     let mut loading = pages_loading.lock().unwrap();
 
-                    if result.is_ok() {
-                        served_bitmap[range_idx].set_bit(page_idx as usize);
+                    for page in page_idx..page_idx + run {
+                        if result.is_ok() {
+                            served_bitmap[range_idx].set_bit(page as usize);
+                        }
+                        loading.remove(&(range_idx, page));
                     }
-
-                    loading.remove(&key);
                 }
 
+                if let Err(e) = &result
+                    && e.raw_os_error() == Some(libc::EAGAIN)
+                {
+                    deferred.push((idx, fault_addr, minor_fault));
+                    continue;
+                }
                 if let Err(e) = result {
                     error!(
                         "UFFD handler: source error at {:#x}, poisoning unrestored guest memory: {e}",
@@ -1604,11 +1707,12 @@ impl MemoryManager {
                     );
                     exit_evt.write(1).ok();
                     prefault_active = false;
+                    prefault_ended.store(true, Ordering::Release);
                     source_failed = true;
                     Self::uffd_poison_page(fault_uffd.fd(), range, page_idx)?;
                     continue;
                 }
-                pages_served += 1;
+                pages_served += run;
 
                 // preemptively fault that page in the guest, as it's very
                 // likely it's going to access it soon, causing minor fault
@@ -1636,6 +1740,11 @@ impl MemoryManager {
                 continue;
             }
 
+            let run_bytes = if last_fault.elapsed() < FAULT_BURST {
+                FAULT_AROUND_BYTES
+            } else {
+                PREFAULT_RUN_BYTES
+            };
             match Self::uffd_prefault(
                 vmm_uffd.fd(),
                 &mut range_idx,
@@ -1644,8 +1753,10 @@ impl MemoryManager {
                 &mut source,
                 &served_bitmap,
                 &pages_loading,
+                run_bytes,
             ) {
                 Ok(0) => {
+                    Self::uffd_collapse_behind(ranges, &mut collapse_at, (ranges.len(), 0));
                     let elapsed = prefault_start.elapsed();
                     info!(
                         "UFFD handler: prefault done in {elapsed:.3?} — \
@@ -1653,18 +1764,96 @@ impl MemoryManager {
                          total={total_pages}"
                     );
                     prefault_complete.store(true, Ordering::Release);
+                    prefault_ended.store(true, Ordering::Release);
                     return Ok(());
                 }
-                Ok(prefaulted) => pages_prefaulted += prefaulted,
+                Ok(prefaulted) => {
+                    pages_prefaulted += prefaulted;
+                    if last_fault.elapsed() >= FAULT_BURST {
+                        let cursor = ranges
+                            .get(range_idx)
+                            .map_or(0, |range| range.page_addr(page_idx));
+                        Self::uffd_collapse_behind(ranges, &mut collapse_at, (range_idx, cursor));
+                    }
+                }
+                Err(e) if e.raw_os_error() == Some(libc::EAGAIN) => {}
                 Err(e) => {
                     // Give up prefaulting but continue serving demand faults.
                     warn!("UFFD prefault: abandoning background prefault after error: {e}");
                     prefault_active = false;
+                    prefault_ended.store(true, Ordering::Release);
                 }
             }
         }
     }
 
+    /// Collapses each 2 MiB block from `next` on that lies wholly behind the
+    /// prefault's `cursor` into a transparent huge page, where every page of
+    /// it is present: filled with `UFFDIO_COPY`, guest memory is otherwise
+    /// mapped 4 KiB at a time for as long as the VM runs. A block with a page
+    /// the guest gave back, or the prefault left out as a hole of the
+    /// snapshot file, stays as it is.
+    fn uffd_collapse_behind(ranges: &[UffdRange], next: &mut (usize, u64), cursor: (usize, u64)) {
+        while let Some(range) = ranges.get(next.0) {
+            let block_end = next.1 + HUGE_PAGE_BYTES;
+            if range.page_size >= HUGE_PAGE_BYTES || block_end > range.host_addr + range.length {
+                next.0 += 1;
+                if let Some(range) = ranges.get(next.0) {
+                    next.1 = range.host_addr.next_multiple_of(HUGE_PAGE_BYTES);
+                }
+                continue;
+            }
+            if next.0 > cursor.0 || (next.0 == cursor.0 && block_end > cursor.1) {
+                return;
+            }
+            let pages = (HUGE_PAGE_BYTES / range.page_size) as usize;
+            let mut present = vec![0u8; pages];
+            // SAFETY: the block lies in guest memory this process maps, and
+            // `present` has a byte for each of its pages.
+            let is_present = unsafe {
+                libc::mincore(
+                    next.1 as *mut libc::c_void,
+                    HUGE_PAGE_BYTES as usize,
+                    present.as_mut_ptr(),
+                )
+            } == 0
+                && present.iter().all(|page| page & 1 != 0);
+            if is_present {
+                // SAFETY: collapsing changes how the block is mapped, not
+                // what it holds.
+                unsafe {
+                    libc::madvise(
+                        next.1 as *mut libc::c_void,
+                        HUGE_PAGE_BYTES as usize,
+                        MADV_COLLAPSE,
+                    )
+                };
+            }
+            next.1 = block_end;
+        }
+    }
+
+    /// Marks the pages a discard removed as served, so the background
+    /// prefault leaves them out. A later fault on one finds it served but not
+    /// present, and fetches it again.
+    fn uffd_mark_removed(
+        ranges: &[UffdRange],
+        served_bitmap: &[AtomicBitmap],
+        pages_loading: &Mutex<HashSet<(usize, u64)>>,
+        start: u64,
+        end: u64,
+    ) {
+        let _loading = pages_loading.lock().unwrap();
+        for (range, served) in ranges.iter().zip(served_bitmap) {
+            let from = start.max(range.host_addr);
+            let to = end.min(range.host_addr + range.length);
+            if from < to {
+                served.set_addr_range((from - range.host_addr) as usize, (to - from) as usize);
+            }
+        }
+    }
+
+    #[expect(clippy::too_many_arguments)]
     fn uffd_prefault(
         uffd_fd: BorrowedFd,
         range_idx: &mut usize,
@@ -1673,6 +1862,7 @@ impl MemoryManager {
         source: &mut Box<dyn UffdMemorySource>,
         served_bitmap: &[AtomicBitmap],
         pages_loading: &Mutex<HashSet<(usize, u64)>>,
+        run_bytes: u64,
     ) -> Result<u64, io::Error> {
         let mut current_page_idx = *page_idx;
         let mut current_range_idx = *range_idx;
@@ -1694,8 +1884,8 @@ impl MemoryManager {
             }
 
             let range = &ranges[current_range_idx];
-            let key = (current_range_idx, current_page_idx);
-            let claimed = {
+            let max_run = (run_bytes / range.page_size).max(1);
+            let run = {
                 let mut loading = pages_loading.lock().unwrap();
 
                 if served_bitmap[current_range_idx].is_bit_set(current_page_idx as usize) {
@@ -1703,39 +1893,51 @@ impl MemoryManager {
                     continue 'outer;
                 }
 
-                loading.insert(key)
+                let mut run = 0;
+                while run < max_run
+                    && current_page_idx + run < range.num_pages()
+                    && !served_bitmap[current_range_idx]
+                        .is_bit_set((current_page_idx + run) as usize)
+                    && loading.insert((current_range_idx, current_page_idx + run))
+                {
+                    run += 1;
+                }
+                run
             };
 
-            if !claimed {
+            if run == 0 {
                 // Do not advance the cursor until the page's owner publishes
                 // completion or makes the page available for another attempt.
                 thread::yield_now();
                 continue 'outer;
             }
 
-            let result = source.resolve(uffd_fd, range, current_page_idx);
+            let result = source.resolve_run(uffd_fd, range, current_page_idx, run);
 
             {
                 let mut loading = pages_loading.lock().unwrap();
 
-                if result.is_ok() {
-                    served_bitmap[current_range_idx].set_bit(current_page_idx as usize);
+                for page in current_page_idx..current_page_idx + run {
+                    if result.is_ok() {
+                        served_bitmap[current_range_idx].set_bit(page as usize);
+                    }
+                    loading.remove(&(current_range_idx, page));
                 }
-
-                loading.remove(&key);
             }
 
             match result {
                 Ok(()) => {
-                    current_page_idx += 1;
+                    current_page_idx += run;
 
                     *range_idx = current_range_idx;
                     *page_idx = current_page_idx;
-                    return Ok(1);
+                    return Ok(run);
                 }
                 Err(e) => {
-                    let page_addr = range.page_addr(current_page_idx);
-                    warn!("UFFD prefault: source error at {page_addr:#x}: {e}");
+                    if e.raw_os_error() != Some(libc::EAGAIN) {
+                        let page_addr = range.page_addr(current_page_idx);
+                        warn!("UFFD prefault: source error at {page_addr:#x}: {e}");
+                    }
                     return Err(e);
                 }
             }
@@ -4052,6 +4254,7 @@ mod tests {
                 &mut source,
                 &served_bitmap,
                 &pages_loading,
+                PREFAULT_RUN_BYTES,
             )
             .unwrap(),
             1
@@ -4067,6 +4270,7 @@ mod tests {
                 &mut source,
                 &served_bitmap,
                 &pages_loading,
+                PREFAULT_RUN_BYTES,
             )
             .unwrap(),
             1
@@ -4082,6 +4286,7 @@ mod tests {
                 &mut source,
                 &served_bitmap,
                 &pages_loading,
+                PREFAULT_RUN_BYTES,
             )
             .unwrap(),
             0
@@ -4091,6 +4296,149 @@ mod tests {
             *attempts.lock().unwrap(),
             vec![(ranges[0].host_addr, 1), (ranges[1].host_addr, 0)]
         );
+    }
+
+    struct RunRecordingUffdMemorySource {
+        runs: Arc<Mutex<Vec<(u64, u64)>>>,
+    }
+
+    impl UffdMemorySource for RunRecordingUffdMemorySource {
+        fn resolve(
+            &mut self,
+            uffd_fd: BorrowedFd<'_>,
+            range: &UffdRange,
+            page_idx: u64,
+        ) -> Result<(), io::Error> {
+            self.resolve_run(uffd_fd, range, page_idx, 1)
+        }
+
+        fn resolve_run(
+            &mut self,
+            _uffd_fd: BorrowedFd<'_>,
+            _range: &UffdRange,
+            page_idx: u64,
+            pages: u64,
+        ) -> Result<(), io::Error> {
+            self.runs.lock().unwrap().push((page_idx, pages));
+            Ok(())
+        }
+
+        fn requires_uffd_minor_mode(&self) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn uffd_prefault_copies_runs_up_to_a_served_or_loading_page() {
+        let page = page_size();
+        let pages = 2 * PREFAULT_RUN_BYTES / page + 8;
+        let ranges = [UffdRange {
+            host_addr: 0x10_0000,
+            length: pages * page,
+            source_offset: 0,
+            page_size: page,
+        }];
+        let served_bitmap = new_served_bitmap(&ranges);
+        served_bitmap[0].set_bit(3);
+        let pages_loading = Mutex::new(HashSet::from([(0, 5)]));
+        let runs = Arc::new(Mutex::new(Vec::new()));
+        let mut source: Box<dyn UffdMemorySource> = Box::new(RunRecordingUffdMemorySource {
+            runs: Arc::clone(&runs),
+        });
+        let uffd_file = tempfile::tempfile().unwrap();
+        let (mut range_idx, mut page_idx) = (0, 0);
+        let mut prefault = || {
+            MemoryManager::uffd_prefault(
+                uffd_file.as_fd(),
+                &mut range_idx,
+                &mut page_idx,
+                &ranges,
+                &mut source,
+                &served_bitmap,
+                &pages_loading,
+                PREFAULT_RUN_BYTES,
+            )
+            .unwrap()
+        };
+
+        assert_eq!(prefault(), 3);
+        assert_eq!(prefault(), 1);
+        pages_loading.lock().unwrap().clear();
+        let max_run = PREFAULT_RUN_BYTES / page;
+        assert_eq!(prefault(), max_run);
+        assert_eq!(prefault(), max_run);
+        assert_eq!(prefault(), pages - 5 - 2 * max_run);
+        assert_eq!(prefault(), 0);
+        assert_eq!(
+            *runs.lock().unwrap(),
+            vec![
+                (0, 3),
+                (4, 1),
+                (5, max_run),
+                (5 + max_run, max_run),
+                (5 + 2 * max_run, pages - 5 - 2 * max_run),
+            ]
+        );
+        assert!((0..pages).all(|page| served_bitmap[0].is_bit_set(page as usize)));
+        assert!(pages_loading.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn uffd_removed_pages_are_left_out_of_the_prefault() {
+        let page = page_size();
+        let ranges = [
+            UffdRange {
+                host_addr: 0x10_0000,
+                length: 4 * page,
+                source_offset: 0,
+                page_size: page,
+            },
+            UffdRange {
+                host_addr: 0x10_0000 + 4 * page,
+                length: 4 * page,
+                source_offset: 4 * page,
+                page_size: page,
+            },
+        ];
+        let served_bitmap = new_served_bitmap(&ranges);
+        let pages_loading = Mutex::new(HashSet::new());
+
+        MemoryManager::uffd_mark_removed(
+            &ranges,
+            &served_bitmap,
+            &pages_loading,
+            0x10_0000 + 3 * page,
+            0x10_0000 + 6 * page,
+        );
+
+        let served = |range: usize| {
+            (0..4)
+                .map(|page| served_bitmap[range].is_bit_set(page))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(served(0), [false, false, false, true]);
+        assert_eq!(served(1), [true, true, false, false]);
+
+        let runs = Arc::new(Mutex::new(Vec::new()));
+        let mut source: Box<dyn UffdMemorySource> = Box::new(RunRecordingUffdMemorySource {
+            runs: Arc::clone(&runs),
+        });
+        let uffd_file = tempfile::tempfile().unwrap();
+        let (mut range_idx, mut page_idx) = (0, 0);
+        while MemoryManager::uffd_prefault(
+            uffd_file.as_fd(),
+            &mut range_idx,
+            &mut page_idx,
+            &ranges,
+            &mut source,
+            &served_bitmap,
+            &pages_loading,
+            PREFAULT_RUN_BYTES,
+        )
+        .unwrap()
+            > 0
+        {}
+        assert_eq!(*runs.lock().unwrap(), vec![(0, 3), (2, 2)]);
     }
 
     #[test]
@@ -4121,6 +4469,7 @@ mod tests {
             &mut source,
             &served_bitmap,
             &pages_loading,
+            PREFAULT_RUN_BYTES,
         )
         .unwrap_err();
         assert_eq!(error.to_string(), "test source failure");
@@ -4137,6 +4486,7 @@ mod tests {
                 &mut source,
                 &served_bitmap,
                 &pages_loading,
+                PREFAULT_RUN_BYTES,
             )
             .unwrap(),
             1
