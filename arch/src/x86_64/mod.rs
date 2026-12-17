@@ -110,6 +110,38 @@ pub struct CpuidConfig {
     pub tdx: bool,
     pub amx: bool,
     pub profile: CpuProfile,
+    pub masks: Vec<CpuidMask>,
+}
+
+/// CPUID bits hidden from the guest: each register's set bits are cleared
+/// from the entry for `function` and `index`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CpuidMask {
+    pub function: u32,
+    #[serde(default)]
+    pub index: u32,
+    #[serde(default)]
+    pub eax: u32,
+    #[serde(default)]
+    pub ebx: u32,
+    #[serde(default)]
+    pub ecx: u32,
+    #[serde(default)]
+    pub edx: u32,
+}
+
+fn apply_cpuid_masks(cpuid: &mut [CpuIdEntry], masks: &[CpuidMask]) {
+    for mask in masks {
+        for entry in cpuid
+            .iter_mut()
+            .filter(|e| e.function == mask.function && e.index == mask.index)
+        {
+            entry.eax &= !mask.eax;
+            entry.ebx &= !mask.ebx;
+            entry.ecx &= !mask.ecx;
+            entry.edx &= !mask.edx;
+        }
+    }
 }
 
 #[derive(Debug, Error)]
@@ -774,7 +806,7 @@ pub fn generate_common_cpuid(
     );
 
     // If we want to apply a CPU profile we need to check that it remains compatible with `cpuid_host`
-    if is_non_host_profile {
+    let mut cpuid = if is_non_host_profile {
         CpuidFeatureEntry::check_cpuid_compatibility_with_descriptions(
             &cpuid_profile,
             "CPU Profile",
@@ -782,10 +814,12 @@ pub fn generate_common_cpuid(
             "Host VM",
         )
         .map_err(|_| Error::CpuProfileCpuidIncompatibility)?;
-        Ok(cpuid_profile)
+        cpuid_profile
     } else {
-        Ok(cpuid_host)
-    }
+        cpuid_host
+    };
+    apply_cpuid_masks(&mut cpuid, &config.masks);
+    Ok(cpuid)
 }
 
 /// Generates the MSR related updates that are required in order to be compatible with the given CPU profile (if any).
@@ -1771,6 +1805,34 @@ mod tests {
     use linux_loader::loader::bootparam::boot_e820_entry;
 
     use super::*;
+
+    #[test]
+    fn cpuid_masks_clear_only_their_entry() {
+        let entry = |function, index| CpuIdEntry {
+            function,
+            index,
+            eax: u32::MAX,
+            ebx: u32::MAX,
+            ecx: u32::MAX,
+            edx: u32::MAX,
+            ..Default::default()
+        };
+        let mut cpuid = vec![entry(7, 0), entry(7, 1), entry(1, 0)];
+        apply_cpuid_masks(
+            &mut cpuid,
+            &[CpuidMask {
+                function: 7,
+                ebx: 1 << 16,
+                edx: 1 << 24,
+                ..Default::default()
+            }],
+        );
+        assert_eq!(cpuid[0].ebx, !(1 << 16));
+        assert_eq!(cpuid[0].edx, !(1 << 24));
+        assert_eq!((cpuid[0].eax, cpuid[0].ecx), (u32::MAX, u32::MAX));
+        assert_eq!(cpuid[1], entry(7, 1));
+        assert_eq!(cpuid[2], entry(1, 0));
+    }
 
     #[test]
     fn regions_base_addr() {

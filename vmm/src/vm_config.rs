@@ -43,6 +43,9 @@ pub struct CpuFeatures {
     #[cfg(target_arch = "x86_64")]
     #[serde(default)]
     pub amx: bool,
+    #[cfg(target_arch = "x86_64")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cpuid_masks: Vec<arch::x86_64::CpuidMask>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, Default)]
