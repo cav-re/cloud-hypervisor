@@ -22,6 +22,7 @@ mod device;
 pub mod balloon;
 pub mod block;
 mod console;
+pub mod display;
 pub mod epoll_helper;
 mod iommu;
 pub mod mem;

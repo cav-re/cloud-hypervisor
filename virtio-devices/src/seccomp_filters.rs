@@ -16,9 +16,12 @@ use seccompiler::{
 
 #[derive(Clone, Copy)]
 pub enum Thread {
+    DisplaySocket,
     VirtioBalloon,
     VirtioBlock,
     VirtioConsole,
+    VirtioGpu,
+    VirtioInput,
     VirtioIommu,
     VirtioMem,
     VirtioNet,
@@ -319,6 +322,29 @@ fn virtio_vsock_thread_rules() -> Vec<(i64, Vec<SeccompRule>)> {
     ]
 }
 
+fn display_socket_thread_rules() -> Vec<(i64, Vec<SeccompRule>)> {
+    vec![
+        (libc::SYS_accept4, vec![]),
+        #[cfg(target_arch = "x86_64")]
+        (libc::SYS_poll, vec![]),
+        (libc::SYS_ppoll, vec![]),
+        (libc::SYS_recvmsg, vec![]),
+        (libc::SYS_sendmsg, vec![]),
+        (libc::SYS_setsockopt, vec![]),
+    ]
+}
+
+fn virtio_gpu_thread_rules() -> Vec<(i64, Vec<SeccompRule>)> {
+    vec![
+        (libc::SYS_ftruncate, vec![]),
+        (libc::SYS_memfd_create, vec![]),
+    ]
+}
+
+fn virtio_input_thread_rules() -> Vec<(i64, Vec<SeccompRule>)> {
+    vec![]
+}
+
 fn virtio_watchdog_thread_rules() -> Vec<(i64, Vec<SeccompRule>)> {
     vec![
         (libc::SYS_sched_getaffinity, vec![]),
@@ -329,9 +355,12 @@ fn virtio_watchdog_thread_rules() -> Vec<(i64, Vec<SeccompRule>)> {
 
 fn get_seccomp_rules(thread_type: Thread) -> Vec<(i64, Vec<SeccompRule>)> {
     let mut rules = match thread_type {
+        Thread::DisplaySocket => display_socket_thread_rules(),
         Thread::VirtioBalloon => virtio_balloon_thread_rules(),
         Thread::VirtioBlock => virtio_block_thread_rules(),
         Thread::VirtioConsole => virtio_console_thread_rules(),
+        Thread::VirtioGpu => virtio_gpu_thread_rules(),
+        Thread::VirtioInput => virtio_input_thread_rules(),
         Thread::VirtioIommu => virtio_iommu_thread_rules(),
         Thread::VirtioMem => virtio_mem_thread_rules(),
         Thread::VirtioNet => virtio_net_thread_rules(),
