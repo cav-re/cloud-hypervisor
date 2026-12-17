@@ -2983,6 +2983,21 @@ impl RequestHandler for Vmm {
         }
     }
 
+    fn vm_update_net_rate_limiter(
+        &mut self,
+        id: String,
+        rx_rate_limiter_config: virtio_devices::RateLimiterConfig,
+        tx_rate_limiter_config: virtio_devices::RateLimiterConfig,
+    ) -> result::Result<(), VmError> {
+        match self.vm {
+            VmOwnership::Owned(ref mut vm) => {
+                vm.update_net_rate_limiter(&id, rx_rate_limiter_config, tx_rate_limiter_config)
+            }
+            VmOwnership::Migration { .. } => Err(VmError::VmMigrating),
+            VmOwnership::None => Err(VmError::VmNotRunning),
+        }
+    }
+
     fn vm_resize_zone(&mut self, id: String, desired_ram: u64) -> result::Result<(), VmError> {
         self.vm_config.as_ref().ok_or(VmError::VmNotCreated)?;
 

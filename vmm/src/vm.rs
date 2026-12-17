@@ -2179,6 +2179,19 @@ impl Vm {
             .map_err(Error::DeviceManager)
     }
 
+    pub fn update_net_rate_limiter(
+        &mut self,
+        id: &str,
+        rx: virtio_devices::RateLimiterConfig,
+        tx: virtio_devices::RateLimiterConfig,
+    ) -> Result<()> {
+        self.device_manager
+            .lock()
+            .unwrap()
+            .update_net_rate_limiter(id, rx, tx)
+            .map_err(Error::DeviceManager)
+    }
+
     pub fn resize_disk(&mut self, id: &str, desired_size: u64) -> Result<()> {
         self.device_manager
             .lock()

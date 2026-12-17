@@ -32,7 +32,7 @@ use block::{
 };
 use event_monitor::event;
 use log::{debug, error, info, warn};
-use rate_limiter::{BucketUpdate, TokenBucket, TokenType};
+use rate_limiter::TokenType;
 use rate_limiter::group::{RateLimiterGroup, RateLimiterGroupHandle};
 use seccompiler::SeccompAction;
 use serde::{Deserialize, Serialize};
@@ -53,7 +53,7 @@ use super::{
 };
 use crate::device::ActivationContext;
 use crate::seccomp_filters::Thread;
-use crate::{GuestMemoryMmap, RateLimiterConfig, TokenBucketConfig, VirtioInterrupt};
+use crate::{GuestMemoryMmap, RateLimiterConfig, VirtioInterrupt};
 
 const SECTOR_SHIFT: u8 = 9;
 pub const SECTOR_SIZE: u64 = 0x01 << SECTOR_SHIFT;
@@ -778,14 +778,8 @@ impl Block {
         let group = self.rate_limiter.as_ref().ok_or_else(|| {
             io::Error::other(format!("disk {} has no rate limiter", self.id))
         })?;
-        let bucket = |config: Option<TokenBucketConfig>| {
-            config
-                .and_then(|tb| {
-                    TokenBucket::new(tb.size, tb.one_time_burst.unwrap_or(0), tb.refill_time)
-                })
-                .map_or(BucketUpdate::Disabled, BucketUpdate::Update)
-        };
-        group.update_buckets(bucket(config.bandwidth), bucket(config.ops));
+        let (bytes, ops) = config.bucket_updates();
+        group.update_buckets(bytes, ops);
         Ok(())
     }
 

@@ -242,6 +242,26 @@ paths:
         500:
           description: The disk's rate limiter could not be changed.
 
+  /vm.update-net-rate-limiter:
+    put:
+      summary: Change a net device's rate limiters
+      requestBody:
+        description: Replaces the receive and transmit token buckets of a running net device created with rate limiters
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VmUpdateNetRateLimiter"
+        required: true
+      responses:
+        204:
+          description: The net device's rate limiters were changed.
+        404:
+          description: The VM is not created, or no net device with the given identifier exists.
+        409:
+          description: The operation conflicts with the current state of the VM.
+        500:
+          description: The net device's rate limiters could not be changed.
+
   /vm.resize-zone:
     put:
       summary: Resize a memory zone
@@ -1700,6 +1720,21 @@ components:
           description: disk identifier
           type: string
         rate_limiter_config:
+          $ref: "#/components/schemas/RateLimiterConfig"
+
+    VmUpdateNetRateLimiter:
+      required:
+        - id
+        - rx_rate_limiter_config
+        - tx_rate_limiter_config
+      type: object
+      properties:
+        id:
+          description: net device identifier
+          type: string
+        rx_rate_limiter_config:
+          $ref: "#/components/schemas/RateLimiterConfig"
+        tx_rate_limiter_config:
           $ref: "#/components/schemas/RateLimiterConfig"
 
     VmResizeZone:

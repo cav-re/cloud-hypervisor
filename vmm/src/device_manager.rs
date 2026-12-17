@@ -681,6 +681,10 @@ pub enum DeviceManagerError {
     /// Changing a disk's rate limiter failed.
     #[error("Disk rate limiter error")]
     DiskRateLimiter(#[source] io::Error),
+
+    /// Changing a net device's rate limiters failed.
+    #[error("Net rate limiter error")]
+    NetRateLimiter(#[source] io::Error),
 }
 
 pub type DeviceManagerResult<T> = result::Result<T, DeviceManagerError>;
@@ -1013,6 +1017,9 @@ pub struct DeviceManager {
 
     /// All disks. Needed for locking and unlocking the images.
     block_devices: Vec<Arc<Mutex<Block>>>,
+
+    /// All virtio-net devices, whose rate limiters can be changed.
+    net_devices: Vec<Arc<Mutex<virtio_devices::Net>>>,
 
     // List of bus devices
     // Let the DeviceManager keep strong references to the BusDevice devices.
@@ -1415,6 +1422,7 @@ impl DeviceManager {
             cpu_manager,
             virtio_devices: Vec::new(),
             block_devices: vec![],
+            net_devices: vec![],
             bus_devices: Vec::new(),
             device_id_cnt,
             msi_interrupt_manager,
@@ -3180,6 +3188,7 @@ impl DeviceManager {
                 net_cfg.rx_rate_limiter_config.or(net_cfg.rate_limiter_config),
                 net_cfg.tx_rate_limiter_config.or(net_cfg.rate_limiter_config),
             );
+            self.net_devices.push(Arc::clone(&virtio_net));
 
             (
                 Arc::clone(&virtio_net) as Arc<Mutex<dyn virtio_devices::VirtioDevice>>,
@@ -5523,6 +5532,8 @@ impl DeviceManager {
                 let _ = self.block_devices.swap_remove(index);
             }
         }
+        self.net_devices
+            .retain(|dev| dev.lock().unwrap().id() != id);
 
         let pci_device_node = if node.pci_bdf.is_some() && node.pci_device_handle.is_some() {
             node
@@ -6127,6 +6138,36 @@ impl DeviceManager {
             .find(|disk_cfg| disk_cfg.pci_common.id.as_deref() == Some(device_id))
         {
             disk_cfg.rate_limiter_config = Some(rate_limiter_config);
+        }
+        Ok(())
+    }
+
+    /// Changes a running net device's limiters, and the config a snapshot
+    /// records.
+    pub fn update_net_rate_limiter(
+        &mut self,
+        device_id: &str,
+        rx: RateLimiterConfig,
+        tx: RateLimiterConfig,
+    ) -> DeviceManagerResult<()> {
+        let net = self
+            .net_devices
+            .iter()
+            .find(|dev| dev.lock().unwrap().id() == device_id)
+            .ok_or_else(|| DeviceManagerError::UnknownDeviceId(device_id.to_string()))?;
+        net.lock()
+            .unwrap()
+            .update_rate_limiters(rx, tx)
+            .map_err(DeviceManagerError::NetRateLimiter)?;
+        let mut config = self.config.lock().unwrap();
+        if let Some(net_cfg) = config
+            .net
+            .iter_mut()
+            .flatten()
+            .find(|net_cfg| net_cfg.pci_common.id.as_deref() == Some(device_id))
+        {
+            net_cfg.rx_rate_limiter_config = Some(rx);
+            net_cfg.tx_rate_limiter_config = Some(tx);
         }
         Ok(())
     }
