@@ -217,7 +217,8 @@ impl TokenBucket {
 
     /// Takes `tokens` already spent. What the bucket lacks is owed: it is
     /// left empty and refills only once the debt is paid, which is how long
-    /// this returns.
+    /// this returns. A charge made while a debt is outstanding, by another
+    /// consumer of a shared limiter, adds to it.
     fn charge(&mut self, tokens: u64) -> Option<Duration> {
         match self.reduce(tokens) {
             BucketReduction::Success => None,
@@ -228,8 +229,9 @@ impl TokenBucket {
                     (owed * u128::from(self.processed_refill_time)
                         / u128::from(self.processed_capacity)) as u64,
                 );
-                self.last_update = Instant::now() + wait;
-                Some(wait)
+                let now = Instant::now();
+                self.last_update = cmp::max(self.last_update, now) + wait;
+                Some(self.last_update - now)
             }
             BucketReduction::OverConsumption(ratio) => Some(Duration::from_millis(
                 (ratio * self.refill_time_ms() as f64).ceil() as u64,
@@ -993,6 +995,16 @@ pub(crate) mod tests {
         l.event_handler().unwrap();
         assert!(!l.is_blocked());
         assert!(l.consume(1_000_000, TokenType::Bytes));
+    }
+
+    #[test]
+    fn test_token_bucket_charges_add_to_a_debt() {
+        let mut b = TokenBucket::new(1000, 0, 1000).unwrap();
+        assert_eq!(b.charge(1000), None);
+        let first = b.charge(500).unwrap();
+        let second = b.charge(500).unwrap();
+        assert!(first <= Duration::from_millis(500));
+        assert!(second > Duration::from_millis(900));
     }
 
     #[test]
