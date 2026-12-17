@@ -985,6 +985,7 @@ impl CpuManager {
                     tdx: tdx_enabled,
                     amx: config.features.amx,
                     profile: config.profile,
+                    masks: config.features.cpuid_masks.clone(),
                 },
             )
             .map_err(Error::CommonCpuId)?

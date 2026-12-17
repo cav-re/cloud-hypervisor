@@ -1732,13 +1732,14 @@ impl Vmm {
                 )));
             }
 
-            let (amx, max_phys_bits, profile, kvm_hyperv) = {
+            let (amx, max_phys_bits, profile, kvm_hyperv, masks) = {
                 let guard = vm_config.lock().unwrap();
                 (
                     guard.cpus.features.amx,
                     guard.cpus.max_phys_bits,
                     guard.cpus.profile,
                     guard.cpus.kvm_hyperv,
+                    guard.cpus.features.cpuid_masks.clone(),
                 )
             };
 
@@ -1753,6 +1754,7 @@ impl Vmm {
                     tdx: false,
                     amx,
                     profile,
+                    masks,
                 },
             )
             .context("Error generating common cpuid")
@@ -2068,6 +2070,7 @@ impl Vmm {
                     tdx: false,
                     amx: vm_config.cpus.features.amx,
                     profile: vm_config.cpus.profile,
+                    masks: vm_config.cpus.features.cpuid_masks.clone(),
                 },
             )
             .context("Error generating common cpuid")
