@@ -120,8 +120,8 @@ use virtio_devices::transport::{
 };
 use virtio_devices::vhost_user::VhostUserConfig;
 use virtio_devices::{
-    AccessPlatformMapping, Block, Endpoint, IommuMapping, VdpaDmaMapping, VirtioMemMappingSource,
-    balloon, mem, net, transport, vdpa, vhost_user, vsock,
+    AccessPlatformMapping, Block, Endpoint, IommuMapping, RateLimiterConfig, VdpaDmaMapping,
+    VirtioMemMappingSource, balloon, mem, net, transport, vdpa, vhost_user, vsock,
 };
 use vm_allocator::page_size::get_page_size;
 use vm_allocator::{AddressAllocator, InterruptAllocError, SystemAllocator};
@@ -677,6 +677,10 @@ pub enum DeviceManagerError {
     /// Disk resizing failed.
     #[error("Disk resize error")]
     DiskResize(#[source] VirtioBlockError),
+
+    /// Changing a disk's rate limiter failed.
+    #[error("Disk rate limiter error")]
+    DiskRateLimiter(#[source] io::Error),
 }
 
 pub type DeviceManagerResult<T> = result::Result<T, DeviceManagerError>;
@@ -6098,6 +6102,33 @@ impl DeviceManager {
             }
         }
         Err(DeviceManagerError::UnknownDeviceId(device_id.to_string()))
+    }
+
+    /// Changes a running disk's limiter, and the config a snapshot records.
+    pub fn update_disk_rate_limiter(
+        &mut self,
+        device_id: &str,
+        rate_limiter_config: RateLimiterConfig,
+    ) -> DeviceManagerResult<()> {
+        let disk = self
+            .block_devices
+            .iter()
+            .find(|dev| dev.lock().unwrap().id() == device_id)
+            .ok_or_else(|| DeviceManagerError::UnknownDeviceId(device_id.to_string()))?;
+        disk.lock()
+            .unwrap()
+            .update_rate_limiter(rate_limiter_config)
+            .map_err(DeviceManagerError::DiskRateLimiter)?;
+        let mut config = self.config.lock().unwrap();
+        if let Some(disk_cfg) = config
+            .disks
+            .iter_mut()
+            .flatten()
+            .find(|disk_cfg| disk_cfg.pci_common.id.as_deref() == Some(device_id))
+        {
+            disk_cfg.rate_limiter_config = Some(rate_limiter_config);
+        }
+        Ok(())
     }
 
     pub fn device_tree(&self) -> Arc<Mutex<DeviceTree>> {

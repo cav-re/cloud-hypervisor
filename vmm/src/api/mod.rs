@@ -146,6 +146,10 @@ pub enum ApiError {
     #[error("The disk could not be resized")]
     VmResizeDisk(#[source] VmError),
 
+    /// The disk's rate limiter could not be changed.
+    #[error("The disk's rate limiter could not be changed")]
+    VmUpdateDiskRateLimiter(#[source] VmError),
+
     /// The memory zone could not be resized.
     #[error("The memory zone could not be resized")]
     VmResizeZone(#[source] VmError),
@@ -252,6 +256,12 @@ pub struct VmResizeData {
 pub struct VmResizeDiskData {
     pub id: String,
     pub desired_size: u64,
+}
+
+#[derive(Clone, Deserialize, Serialize, Default, Debug)]
+pub struct VmUpdateDiskRateLimiterData {
+    pub id: String,
+    pub rate_limiter_config: virtio_devices::RateLimiterConfig,
 }
 
 #[derive(Clone, Deserialize, Serialize, Default, Debug)]
@@ -923,6 +933,12 @@ pub trait RequestHandler {
     fn vm_resize_zone(&mut self, id: String, desired_ram: u64) -> Result<(), VmError>;
 
     fn vm_resize_disk(&mut self, id: String, desired_size: u64) -> Result<(), VmError>;
+
+    fn vm_update_disk_rate_limiter(
+        &mut self,
+        id: String,
+        rate_limiter_config: virtio_devices::RateLimiterConfig,
+    ) -> Result<(), VmError>;
 
     fn vm_add_device(&mut self, device_cfg: DeviceConfig) -> Result<Option<Vec<u8>>, VmError>;
 
@@ -1875,6 +1891,37 @@ impl ApiAction for VmResizeDisk {
             let response = vmm
                 .vm_resize_disk(resize_disk_data.id, resize_disk_data.desired_size)
                 .map_err(ApiError::VmResizeDisk)
+                .map(|_| ApiResponsePayload::Empty);
+
+            response_sender
+                .send(response)
+                .map_err(VmmError::ApiResponseSend)?;
+
+            Ok(false)
+        })
+    }
+
+    fn send(
+        &self,
+        api_evt: EventFd,
+        api_sender: Sender<ApiRequest>,
+        data: Self::RequestBody,
+    ) -> ApiResult<Self::ResponseBody> {
+        get_response_body(self, api_evt, api_sender, data)
+    }
+}
+
+pub struct VmUpdateDiskRateLimiter;
+
+impl ApiAction for VmUpdateDiskRateLimiter {
+    type RequestBody = VmUpdateDiskRateLimiterData;
+    type ResponseBody = Option<Body>;
+
+    fn request(&self, data: Self::RequestBody, response_sender: Sender<ApiResponse>) -> ApiRequest {
+        Box::new(move |vmm| {
+            let response = vmm
+                .vm_update_disk_rate_limiter(data.id, data.rate_limiter_config)
+                .map_err(ApiError::VmUpdateDiskRateLimiter)
                 .map(|_| ApiResponsePayload::Empty);
 
             response_sender

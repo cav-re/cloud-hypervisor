@@ -2167,6 +2167,18 @@ impl Vm {
         Ok(())
     }
 
+    pub fn update_disk_rate_limiter(
+        &mut self,
+        id: &str,
+        rate_limiter_config: virtio_devices::RateLimiterConfig,
+    ) -> Result<()> {
+        self.device_manager
+            .lock()
+            .unwrap()
+            .update_disk_rate_limiter(id, rate_limiter_config)
+            .map_err(Error::DeviceManager)
+    }
+
     pub fn resize_disk(&mut self, id: &str, desired_size: u64) -> Result<()> {
         self.device_manager
             .lock()

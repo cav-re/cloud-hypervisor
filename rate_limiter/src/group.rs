@@ -14,7 +14,7 @@ use log::{error, info, warn};
 use thiserror::Error;
 use vmm_sys_util::eventfd::EventFd;
 
-use crate::{RateLimiter, TokenType};
+use crate::{BucketUpdate, RateLimiter, TokenType};
 
 /// Errors associated with rate-limiter group.
 #[derive(Debug, Error)]
@@ -207,6 +207,11 @@ impl RateLimiterGroup {
             kill_evt,
             epoll_thread: None,
         })
+    }
+
+    /// Replaces the group's buckets while its consumers run.
+    pub fn update_buckets(&self, bytes: BucketUpdate, ops: BucketUpdate) {
+        self.inner.rate_limiter.update_buckets(bytes, ops);
     }
 
     /// Create a new RateLimiterGroupHandle.
