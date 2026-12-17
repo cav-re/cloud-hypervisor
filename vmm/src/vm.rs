@@ -21,7 +21,9 @@ use std::ops::Deref;
 use std::os::unix::net::UnixStream;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::process::exit;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 #[cfg(not(target_arch = "riscv64"))]
 use std::time::Instant;
 use std::{any, cmp, result, str, thread};
@@ -3130,6 +3132,18 @@ impl Vm {
 
     pub fn restoring(&self) -> bool {
         self.memory_manager.lock().unwrap().restoring()
+    }
+
+    /// Waits for an on-demand restore's background prefault to fill guest
+    /// RAM. False if it gave up first.
+    pub fn finish_restore(&self) -> bool {
+        let prefault = self.memory_manager.lock().unwrap().restore_prefault();
+        if let Some(ended) = prefault {
+            while !ended.load(Ordering::Acquire) {
+                thread::sleep(Duration::from_millis(1));
+            }
+        }
+        self.memory_manager.lock().unwrap().finish_restore()
     }
 
     pub fn device_tree(&self) -> Arc<Mutex<DeviceTree>> {
