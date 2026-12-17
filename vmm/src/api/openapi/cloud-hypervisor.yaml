@@ -222,6 +222,26 @@ paths:
         500:
           description: The disk could not be resized.
 
+  /vm.update-disk-rate-limiter:
+    put:
+      summary: Change a disk's rate limiter
+      requestBody:
+        description: Replaces the token buckets of a running disk created with a rate limiter
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VmUpdateDiskRateLimiter"
+        required: true
+      responses:
+        204:
+          description: The disk's rate limiter was changed.
+        404:
+          description: The VM is not created, or no disk with the given identifier exists.
+        409:
+          description: The operation conflicts with the current state of the VM.
+        500:
+          description: The disk's rate limiter could not be changed.
+
   /vm.resize-zone:
     put:
       summary: Resize a memory zone
@@ -1669,6 +1689,18 @@ components:
           description: desired disk size in bytes
           type: integer
           format: int64
+
+    VmUpdateDiskRateLimiter:
+      required:
+        - id
+        - rate_limiter_config
+      type: object
+      properties:
+        id:
+          description: disk identifier
+          type: string
+        rate_limiter_config:
+          $ref: "#/components/schemas/RateLimiterConfig"
 
     VmResizeZone:
       type: object
