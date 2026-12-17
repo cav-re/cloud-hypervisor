@@ -210,6 +210,28 @@ impl TokenBucket {
         BucketReduction::Success
     }
 
+    /// Takes `tokens` already spent. What the bucket lacks is owed: it is
+    /// left empty and refills only once the debt is paid, which is how long
+    /// this returns.
+    fn charge(&mut self, tokens: u64) -> Option<Duration> {
+        match self.reduce(tokens) {
+            BucketReduction::Success => None,
+            BucketReduction::Failure => {
+                let owed = u128::from(tokens - self.budget);
+                self.budget = 0;
+                let wait = Duration::from_nanos(
+                    (owed * u128::from(self.processed_refill_time)
+                        / u128::from(self.processed_capacity)) as u64,
+                );
+                self.last_update = Instant::now() + wait;
+                Some(wait)
+            }
+            BucketReduction::OverConsumption(ratio) => Some(Duration::from_millis(
+                (ratio * self.refill_time_ms() as f64).ceil() as u64,
+            )),
+        }
+    }
+
     /// "Manually" adds tokens to bucket.
     pub fn replenish(&mut self, tokens: u64) {
         // This means we are still during the burst interval.
@@ -422,6 +444,23 @@ impl RateLimiter {
             // consume() will always succeed.
             true
         }
+    }
+
+    /// Charges tokens already spent, as a queue that has passed its frame
+    /// does. Where the bucket lacks them, they are owed and the limiter stays
+    /// blocked until they are paid, rather than letting the frame through
+    /// free. Returns whether more may be spent now.
+    pub fn charge(&self, tokens: u64, token_type: TokenType) -> bool {
+        let mut guard = self.inner.lock().unwrap();
+        let token_bucket = match token_type {
+            TokenType::Bytes => guard.bandwidth.as_mut(),
+            TokenType::Ops => guard.ops.as_mut(),
+        };
+        let Some(wait) = token_bucket.and_then(|bucket| bucket.charge(tokens)) else {
+            return true;
+        };
+        guard.activate_timer(cmp::max(wait, Duration::from_millis(1)), &self.timer_active);
+        false
     }
 
     /// Adds tokens of `token_type` to their respective bucket.

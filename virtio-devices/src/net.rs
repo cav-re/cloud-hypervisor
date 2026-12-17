@@ -508,6 +508,7 @@ pub struct Net {
     counters: NetCounters,
     seccomp_action: SeccompAction,
     rate_limiter_config: Option<RateLimiterConfig>,
+    tx_rate_limiter_config: Option<RateLimiterConfig>,
     exit_evt: EventFd,
     device_status: Arc<AtomicU8>,
     announce: AnnouncementState,
@@ -642,6 +643,7 @@ impl Net {
             counters: NetCounters::default(),
             seccomp_action,
             rate_limiter_config,
+            tx_rate_limiter_config: rate_limiter_config,
             exit_evt,
             device_status: Arc::new(AtomicU8::new(0)),
             announce: AnnouncementState::new(announce_pending).map_err(Error::CreateEventFd)?,
@@ -749,6 +751,16 @@ impl Net {
             offload_ufo,
             offload_csum,
         )
+    }
+
+    /// Gives the receive and transmit queues limiters of their own.
+    pub fn set_rate_limiters(
+        &mut self,
+        rx: Option<RateLimiterConfig>,
+        tx: Option<RateLimiterConfig>,
+    ) {
+        self.rate_limiter_config = rx;
+        self.tx_rate_limiter_config = tx;
     }
 
     fn state(&self) -> NetState {
@@ -971,7 +983,7 @@ impl VirtioDevice for Net {
                 .map_err(ActivateError::CreateRateLimiter)?;
 
             let tx_rate_limiter: Option<rate_limiter::RateLimiter> = self
-                .rate_limiter_config
+                .tx_rate_limiter_config
                 .map(RateLimiterConfig::try_into)
                 .transpose()
                 .map_err(ActivateError::CreateRateLimiter)?;
