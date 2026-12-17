@@ -9,7 +9,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use log::{debug, error, info};
-use rate_limiter::{RateLimiter, TokenType};
+use rate_limiter::TokenType;
+use rate_limiter::group::RateLimiterGroupHandle;
 use smallvec::SmallVec;
 use thiserror::Error;
 use virtio_bindings::virtio_net::{
@@ -95,7 +96,7 @@ impl TxVirtio {
         mem: &vm_memory::GuestMemoryMmap<B>,
         tap: &Tap,
         queue: &mut Queue,
-        rate_limiter: &mut Option<Arc<RateLimiter>>,
+        rate_limiter: &mut Option<RateLimiterGroupHandle>,
         access_platform: Option<&dyn AccessPlatform>,
     ) -> Result<bool, NetQueuePairError> {
         let mut retry_write = false;
@@ -235,9 +236,12 @@ impl TxVirtio {
             // For the sake of simplicity (similar to the RX rate limiting), we always
             // let the 'last' descriptor chain go-through even if it was over the rate
             // limit, and simply stop processing oncoming `avail_desc` if any.
+            // Charged, not consumed: another queue pair sharing the limiter
+            // may have blocked it, and a frame already through still counts.
             if let Some(rate_limiter) = rate_limiter {
-                rate_limit_reached = !rate_limiter.consume(1, TokenType::Ops)
-                    || !rate_limiter.charge(bytes_sent, TokenType::Bytes);
+                let ops = rate_limiter.charge(1, TokenType::Ops);
+                let bytes = rate_limiter.charge(bytes_sent, TokenType::Bytes);
+                rate_limit_reached = !ops || !bytes;
             }
 
             // TX descriptors are device-readable only; the device wrote
@@ -284,7 +288,7 @@ impl RxVirtio {
         mem: &vm_memory::GuestMemoryMmap<B>,
         tap: &Tap,
         queue: &mut Queue,
-        rate_limiter: &mut Option<Arc<RateLimiter>>,
+        rate_limiter: &mut Option<RateLimiterGroupHandle>,
         access_platform: Option<&dyn AccessPlatform>,
     ) -> Result<bool, NetQueuePairError> {
         let mut exhausted_descs = true;
@@ -447,9 +451,12 @@ impl RxVirtio {
             // RX_TAP_EVENT totally asynchronous), we always let the 'last' descriptor
             // chain go-through even if it was over the rate limit, and simply stop
             // processing oncoming `avail_desc` if any.
+            // Charged, not consumed: another queue pair sharing the limiter
+            // may have blocked it, and a frame already through still counts.
             if let Some(rate_limiter) = rate_limiter {
-                rate_limit_reached = !rate_limiter.consume(1, TokenType::Ops)
-                    || !rate_limiter.charge(len as u64, TokenType::Bytes);
+                let ops = rate_limiter.charge(1, TokenType::Ops);
+                let bytes = rate_limiter.charge(len as u64, TokenType::Bytes);
+                rate_limit_reached = !ops || !bytes;
             }
 
             queue
@@ -520,8 +527,8 @@ pub struct NetQueuePair {
     pub tap_rx_event_id: u16,
     pub tap_tx_event_id: u16,
     pub rx_desc_avail: bool,
-    pub rx_rate_limiter: Option<Arc<RateLimiter>>,
-    pub tx_rate_limiter: Option<Arc<RateLimiter>>,
+    pub rx_rate_limiter: Option<RateLimiterGroupHandle>,
+    pub tx_rate_limiter: Option<RateLimiterGroupHandle>,
     pub access_platform: Option<Arc<dyn AccessPlatform>>,
 }
 

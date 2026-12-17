@@ -25,7 +25,7 @@ use net_util::{
     CtrlQueue, MAC_ADDR_LEN, MacAddr, NetCounters, NetQueuePair, OpenTapError, RxVirtio, Tap,
     TapError, TxVirtio, VirtioNetConfig, associate_taps, open_tap, vnet_hdr_len,
 };
-use rate_limiter::RateLimiter;
+use rate_limiter::group::RateLimiterGroup;
 use seccompiler::SeccompAction;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -510,8 +510,8 @@ pub struct Net {
     seccomp_action: SeccompAction,
     rate_limiter_config: Option<RateLimiterConfig>,
     tx_rate_limiter_config: Option<RateLimiterConfig>,
-    rx_rate_limiters: Vec<Arc<RateLimiter>>,
-    tx_rate_limiters: Vec<Arc<RateLimiter>>,
+    rx_rate_limit_group: Option<RateLimiterGroup>,
+    tx_rate_limit_group: Option<RateLimiterGroup>,
     exit_evt: EventFd,
     device_status: Arc<AtomicU8>,
     announce: AnnouncementState,
@@ -525,6 +525,30 @@ pub struct NetState {
     pub queue_size: Vec<u16>,
     #[serde(default)]
     pub curr_queue_pairs: Option<u16>,
+}
+
+/// A limiter for one direction of a NIC, shared by its queue pairs.
+fn rate_limit_group(
+    id: &str,
+    config: RateLimiterConfig,
+    exit_evt: &EventFd,
+) -> result::Result<RateLimiterGroup, ActivateError> {
+    let bw = config.bandwidth.unwrap_or_default();
+    let ops = config.ops.unwrap_or_default();
+    let mut group = RateLimiterGroup::new(
+        id,
+        bw.size,
+        bw.one_time_burst.unwrap_or(0),
+        bw.refill_time,
+        ops.size,
+        ops.one_time_burst.unwrap_or(0),
+        ops.refill_time,
+    )
+    .map_err(|e| ActivateError::CreateRateLimiter(io::Error::other(e)))?;
+    group
+        .start_thread(exit_evt.try_clone().map_err(ActivateError::CloneEventFd)?)
+        .map_err(|e| ActivateError::CreateRateLimiter(io::Error::other(e)))?;
+    Ok(group)
 }
 
 impl Net {
@@ -647,8 +671,8 @@ impl Net {
             seccomp_action,
             rate_limiter_config,
             tx_rate_limiter_config: rate_limiter_config,
-            rx_rate_limiters: Vec::new(),
-            tx_rate_limiters: Vec::new(),
+            rx_rate_limit_group: None,
+            tx_rate_limit_group: None,
             exit_evt,
             device_status: Arc::new(AtomicU8::new(0)),
             announce: AnnouncementState::new(announce_pending).map_err(Error::CreateEventFd)?,
@@ -768,9 +792,8 @@ impl Net {
         self.tx_rate_limiter_config = tx;
     }
 
-    /// Gives every queue pair's receive and transmit limiters new buckets
-    /// while the guest runs. Only a NIC created with both limiters has them
-    /// to change.
+    /// Gives the receive and transmit limiters new buckets while the guest
+    /// runs. Only a NIC created with both limiters has them to change.
     pub fn update_rate_limiters(
         &mut self,
         rx: RateLimiterConfig,
@@ -782,10 +805,13 @@ impl Net {
                 self.id
             )));
         }
-        for (limiters, config) in [(&self.rx_rate_limiters, rx), (&self.tx_rate_limiters, tx)] {
-            for limiter in limiters {
+        for (group, config) in [
+            (&self.rx_rate_limit_group, rx),
+            (&self.tx_rate_limit_group, tx),
+        ] {
+            if let Some(group) = group {
                 let (bytes, ops) = config.bucket_updates();
-                limiter.update_buckets(bytes, ops);
+                group.update_buckets(bytes, ops);
             }
         }
         self.rate_limiter_config = Some(rx);
@@ -991,8 +1017,16 @@ impl VirtioDevice for Net {
         }
 
         let mut taps = self.taps.clone();
-        self.rx_rate_limiters.clear();
-        self.tx_rate_limiters.clear();
+        // One limiter per direction, which every queue pair draws on, so the
+        // NIC's limit holds however many queue pairs the guest uses.
+        self.rx_rate_limit_group = self
+            .rate_limiter_config
+            .map(|config| rate_limit_group(&format!("{}-rx", self.id), config, &self.exit_evt))
+            .transpose()?;
+        self.tx_rate_limit_group = self
+            .tx_rate_limiter_config
+            .map(|config| rate_limit_group(&format!("{}-tx", self.id), config, &self.exit_evt))
+            .transpose()?;
         for i in 0..queues.len() / 2 {
             let rx = RxVirtio::new();
             let tx = TxVirtio::new(self.common.feature_acked(VIRTIO_NET_F_CSUM.into()));
@@ -1008,21 +1042,19 @@ impl VirtioDevice for Net {
 
             let (kill_evt, pause_evt) = self.common.dup_eventfds()?;
 
-            let rx_rate_limiter: Option<Arc<RateLimiter>> = self
-                .rate_limiter_config
-                .map(RateLimiterConfig::try_into)
+            let rx_rate_limiter = self
+                .rx_rate_limit_group
+                .as_ref()
+                .map(RateLimiterGroup::new_handle)
                 .transpose()
-                .map_err(ActivateError::CreateRateLimiter)?
-                .map(Arc::new);
+                .map_err(|e| ActivateError::CreateRateLimiter(io::Error::other(e)))?;
 
-            let tx_rate_limiter: Option<Arc<RateLimiter>> = self
-                .tx_rate_limiter_config
-                .map(RateLimiterConfig::try_into)
+            let tx_rate_limiter = self
+                .tx_rate_limit_group
+                .as_ref()
+                .map(RateLimiterGroup::new_handle)
                 .transpose()
-                .map_err(ActivateError::CreateRateLimiter)?
-                .map(Arc::new);
-            self.rx_rate_limiters.extend(rx_rate_limiter.clone());
-            self.tx_rate_limiters.extend(tx_rate_limiter.clone());
+                .map_err(|e| ActivateError::CreateRateLimiter(io::Error::other(e)))?;
 
             let tap = taps.remove(0);
             #[cfg(not(fuzzing))]

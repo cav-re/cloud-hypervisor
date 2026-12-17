@@ -68,6 +68,11 @@ impl RateLimiterGroupHandle {
         self.inner.rate_limiter.consume(tokens, token_type)
     }
 
+    /// Charges tokens already spent, as [`RateLimiter::charge`] does.
+    pub fn charge(&self, tokens: u64, token_type: TokenType) -> bool {
+        self.inner.rate_limiter.charge(tokens, token_type)
+    }
+
     /// Adds tokens of `token_type` to their respective bucket.
     ///
     /// Can be used to *manually* add tokens to a bucket. Useful for reverting a
