@@ -3172,6 +3172,10 @@ impl DeviceManager {
                     .map_err(DeviceManagerError::CreateVirtioNet)?,
                 ))
             };
+            virtio_net.lock().unwrap().set_rate_limiters(
+                net_cfg.rx_rate_limiter_config.or(net_cfg.rate_limiter_config),
+                net_cfg.tx_rate_limiter_config.or(net_cfg.rate_limiter_config),
+            );
 
             (
                 Arc::clone(&virtio_net) as Arc<Mutex<dyn virtio_devices::VirtioDevice>>,

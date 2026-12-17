@@ -237,7 +237,7 @@ impl TxVirtio {
             // limit, and simply stop processing oncoming `avail_desc` if any.
             if let Some(rate_limiter) = rate_limiter {
                 rate_limit_reached = !rate_limiter.consume(1, TokenType::Ops)
-                    || !rate_limiter.consume(bytes_sent, TokenType::Bytes);
+                    || !rate_limiter.charge(bytes_sent, TokenType::Bytes);
             }
 
             // TX descriptors are device-readable only; the device wrote
@@ -449,7 +449,7 @@ impl RxVirtio {
             // processing oncoming `avail_desc` if any.
             if let Some(rate_limiter) = rate_limiter {
                 rate_limit_reached = !rate_limiter.consume(1, TokenType::Ops)
-                    || !rate_limiter.consume(len as u64, TokenType::Bytes);
+                    || !rate_limiter.charge(len as u64, TokenType::Bytes);
             }
 
             queue

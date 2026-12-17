@@ -548,6 +548,10 @@ pub struct NetConfig {
     #[serde(default)]
     pub rate_limiter_config: Option<RateLimiterConfig>,
     #[serde(default)]
+    pub rx_rate_limiter_config: Option<RateLimiterConfig>,
+    #[serde(default)]
+    pub tx_rate_limiter_config: Option<RateLimiterConfig>,
+    #[serde(default)]
     pub offload_tso: bool,
     #[serde(default)]
     pub offload_ufo: bool,
