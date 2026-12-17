@@ -33,7 +33,7 @@ use crate::api::{
     VmAddPmem, VmAddUserDevice, VmAddVdpa, VmAddVsock, VmBoot, VmCancelMigration, VmCounters,
     VmDelete, VmNmi, VmPause, VmPowerButton, VmReboot, VmReceiveMigration, VmRemoveDevice,
     VmResize, VmResizeDisk, VmResizeZone, VmRestore, VmResume, VmSendMigration, VmShutdown,
-    VmSnapshot, VmUpdateDiskRateLimiter,
+    VmSnapshot, VmUpdateDiskRateLimiter, VmUpdateNetRateLimiter,
 };
 use crate::config::ValidationError;
 use crate::device_manager::DeviceManagerError;
@@ -318,6 +318,10 @@ pub static HTTP_ROUTES: LazyLock<HttpRoutes> = LazyLock::new(|| {
     r.routes.insert(
         endpoint!("/vm.update-disk-rate-limiter"),
         Box::new(VmActionHandler::new(&VmUpdateDiskRateLimiter)),
+    );
+    r.routes.insert(
+        endpoint!("/vm.update-net-rate-limiter"),
+        Box::new(VmActionHandler::new(&VmUpdateNetRateLimiter)),
     );
     r.routes.insert(
         endpoint!("/vm.restore"),

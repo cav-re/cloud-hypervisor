@@ -95,7 +95,7 @@ impl TxVirtio {
         mem: &vm_memory::GuestMemoryMmap<B>,
         tap: &Tap,
         queue: &mut Queue,
-        rate_limiter: &mut Option<RateLimiter>,
+        rate_limiter: &mut Option<Arc<RateLimiter>>,
         access_platform: Option<&dyn AccessPlatform>,
     ) -> Result<bool, NetQueuePairError> {
         let mut retry_write = false;
@@ -284,7 +284,7 @@ impl RxVirtio {
         mem: &vm_memory::GuestMemoryMmap<B>,
         tap: &Tap,
         queue: &mut Queue,
-        rate_limiter: &mut Option<RateLimiter>,
+        rate_limiter: &mut Option<Arc<RateLimiter>>,
         access_platform: Option<&dyn AccessPlatform>,
     ) -> Result<bool, NetQueuePairError> {
         let mut exhausted_descs = true;
@@ -520,8 +520,8 @@ pub struct NetQueuePair {
     pub tap_rx_event_id: u16,
     pub tap_tx_event_id: u16,
     pub rx_desc_avail: bool,
-    pub rx_rate_limiter: Option<RateLimiter>,
-    pub tx_rate_limiter: Option<RateLimiter>,
+    pub rx_rate_limiter: Option<Arc<RateLimiter>>,
+    pub tx_rate_limiter: Option<Arc<RateLimiter>>,
     pub access_platform: Option<Arc<dyn AccessPlatform>>,
 }
 

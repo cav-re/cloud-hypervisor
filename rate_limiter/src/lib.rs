@@ -328,6 +328,17 @@ impl RateLimiterInner {
             .expect("Can't arm the timer (unexpected 'timerfd_settime' failure).");
         flag.store(true, Ordering::Relaxed);
     }
+
+    // How long the timer has left before it fires.
+    fn timer_left(&self) -> Duration {
+        // SAFETY: an all-zero itimerspec is valid.
+        let mut spec: libc::itimerspec = unsafe { std::mem::zeroed() };
+        // SAFETY: the fd is this limiter's timerfd and spec outlives the call.
+        if unsafe { libc::timerfd_gettime(self.timer_fd.as_raw_fd(), &mut spec) } < 0 {
+            return Duration::ZERO;
+        }
+        Duration::new(spec.it_value.tv_sec as u64, spec.it_value.tv_nsec as u32)
+    }
 }
 
 impl RateLimiter {
@@ -539,6 +550,12 @@ impl RateLimiter {
             BucketUpdate::Disabled => guard.ops = None,
             BucketUpdate::Update(tb) => guard.ops = Some(tb),
             BucketUpdate::None => (),
+        }
+        // A consumer waiting out the old buckets retries under the new ones
+        // at once. A timer about to fire is left to fire: resetting it could
+        // take the expiry its consumer is about to read.
+        if self.is_blocked() && guard.timer_left() > Duration::from_millis(10) {
+            guard.activate_timer(Duration::from_millis(1), &self.timer_active);
         }
     }
 }
@@ -932,7 +949,7 @@ pub(crate) mod tests {
 
     #[test]
     fn test_update_buckets() {
-        let mut x = RateLimiter::new(1000, 2000, 1000, 10, 20, 1000).unwrap();
+        let x = RateLimiter::new(1000, 2000, 1000, 10, 20, 1000).unwrap();
 
         let initial_bw = x.bandwidth();
         let initial_ops = x.ops();
@@ -963,6 +980,19 @@ pub(crate) mod tests {
         x.update_buckets(BucketUpdate::Disabled, BucketUpdate::Disabled);
         assert_eq!(x.bandwidth(), None);
         assert_eq!(x.ops(), None);
+    }
+
+    #[test]
+    fn test_rate_limiter_update_wakes_a_blocked_consumer() {
+        let l = RateLimiter::new(1000, 0, 1000, 0, 0, 0).unwrap();
+        // Nine seconds of debt.
+        assert!(!l.charge(10_000, TokenType::Bytes));
+        assert!(l.is_blocked());
+        l.update_buckets(BucketUpdate::Disabled, BucketUpdate::None);
+        thread::sleep(Duration::from_millis(20));
+        l.event_handler().unwrap();
+        assert!(!l.is_blocked());
+        assert!(l.consume(1_000_000, TokenType::Bytes));
     }
 
     #[test]

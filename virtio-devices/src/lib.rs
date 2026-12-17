@@ -13,6 +13,7 @@
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::{fmt, io, result};
 
+use rate_limiter::{BucketUpdate, TokenBucket};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use vmm_sys_util::errno::Error as ErrnoError;
@@ -158,6 +159,20 @@ pub struct TokenBucketConfig {
 pub struct RateLimiterConfig {
     pub bandwidth: Option<TokenBucketConfig>,
     pub ops: Option<TokenBucketConfig>,
+}
+
+impl RateLimiterConfig {
+    /// The bucket updates that give a running limiter this config.
+    pub fn bucket_updates(&self) -> (BucketUpdate, BucketUpdate) {
+        let bucket = |config: Option<TokenBucketConfig>| {
+            config
+                .and_then(|tb| {
+                    TokenBucket::new(tb.size, tb.one_time_burst.unwrap_or(0), tb.refill_time)
+                })
+                .map_or(BucketUpdate::Disabled, BucketUpdate::Update)
+        };
+        (bucket(self.bandwidth), bucket(self.ops))
+    }
 }
 
 impl TryInto<rate_limiter::RateLimiter> for RateLimiterConfig {

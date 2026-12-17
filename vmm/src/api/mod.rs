@@ -150,6 +150,10 @@ pub enum ApiError {
     #[error("The disk's rate limiter could not be changed")]
     VmUpdateDiskRateLimiter(#[source] VmError),
 
+    /// The net device's rate limiters could not be changed.
+    #[error("The net device's rate limiters could not be changed")]
+    VmUpdateNetRateLimiter(#[source] VmError),
+
     /// The memory zone could not be resized.
     #[error("The memory zone could not be resized")]
     VmResizeZone(#[source] VmError),
@@ -262,6 +266,13 @@ pub struct VmResizeDiskData {
 pub struct VmUpdateDiskRateLimiterData {
     pub id: String,
     pub rate_limiter_config: virtio_devices::RateLimiterConfig,
+}
+
+#[derive(Clone, Deserialize, Serialize, Default, Debug)]
+pub struct VmUpdateNetRateLimiterData {
+    pub id: String,
+    pub rx_rate_limiter_config: virtio_devices::RateLimiterConfig,
+    pub tx_rate_limiter_config: virtio_devices::RateLimiterConfig,
 }
 
 #[derive(Clone, Deserialize, Serialize, Default, Debug)]
@@ -938,6 +949,13 @@ pub trait RequestHandler {
         &mut self,
         id: String,
         rate_limiter_config: virtio_devices::RateLimiterConfig,
+    ) -> Result<(), VmError>;
+
+    fn vm_update_net_rate_limiter(
+        &mut self,
+        id: String,
+        rx_rate_limiter_config: virtio_devices::RateLimiterConfig,
+        tx_rate_limiter_config: virtio_devices::RateLimiterConfig,
     ) -> Result<(), VmError>;
 
     fn vm_add_device(&mut self, device_cfg: DeviceConfig) -> Result<Option<Vec<u8>>, VmError>;
@@ -1922,6 +1940,41 @@ impl ApiAction for VmUpdateDiskRateLimiter {
             let response = vmm
                 .vm_update_disk_rate_limiter(data.id, data.rate_limiter_config)
                 .map_err(ApiError::VmUpdateDiskRateLimiter)
+                .map(|_| ApiResponsePayload::Empty);
+
+            response_sender
+                .send(response)
+                .map_err(VmmError::ApiResponseSend)?;
+
+            Ok(false)
+        })
+    }
+
+    fn send(
+        &self,
+        api_evt: EventFd,
+        api_sender: Sender<ApiRequest>,
+        data: Self::RequestBody,
+    ) -> ApiResult<Self::ResponseBody> {
+        get_response_body(self, api_evt, api_sender, data)
+    }
+}
+
+pub struct VmUpdateNetRateLimiter;
+
+impl ApiAction for VmUpdateNetRateLimiter {
+    type RequestBody = VmUpdateNetRateLimiterData;
+    type ResponseBody = Option<Body>;
+
+    fn request(&self, data: Self::RequestBody, response_sender: Sender<ApiResponse>) -> ApiRequest {
+        Box::new(move |vmm| {
+            let response = vmm
+                .vm_update_net_rate_limiter(
+                    data.id,
+                    data.rx_rate_limiter_config,
+                    data.tx_rate_limiter_config,
+                )
+                .map_err(ApiError::VmUpdateNetRateLimiter)
                 .map(|_| ApiResponsePayload::Empty);
 
             response_sender

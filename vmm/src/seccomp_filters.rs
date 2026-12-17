@@ -857,6 +857,7 @@ fn vmm_thread_rules(
         (libc::SYS_statfs, vec![]),
         (libc::SYS_statx, vec![]),
         (libc::SYS_timerfd_create, vec![]),
+        (libc::SYS_timerfd_gettime, vec![]),
         (libc::SYS_timerfd_settime, vec![]),
         (
             libc::SYS_umask,
