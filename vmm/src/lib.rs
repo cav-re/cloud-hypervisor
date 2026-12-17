@@ -3734,6 +3734,7 @@ mod tests {
             pci_segments: None,
             platform: None,
             tpm: None,
+            display: None,
             preserved_fds: None,
             landlock_enable: false,
             landlock_rules: None,

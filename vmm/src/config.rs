@@ -24,6 +24,7 @@ use thiserror::Error;
 use virtio_bindings::virtio_blk::VIRTIO_BLK_ID_BYTES;
 use virtio_bindings::virtio_ids::*;
 use virtio_devices::block::MINIMUM_BLOCK_QUEUE_SIZE;
+use virtio_devices::display::is_valid_mode;
 use virtio_devices::vhost_user::VIRTIO_FS_TAG_LEN;
 use virtio_devices::{RateLimiterConfig, TokenBucketConfig, net, vhost_user};
 
@@ -178,6 +179,12 @@ pub enum Error {
     /// Missing path for TPM device
     #[error("Error parsing --tpm: path missing")]
     ParseTpmPathMissing,
+    /// Failed parsing the display
+    #[error("Error parsing --display")]
+    ParseDisplay(#[source] OptionParserError),
+    /// Missing or invalid display parameters
+    #[error("Error parsing --display: width, height and socket are required")]
+    ParseDisplayMissing,
     #[cfg(feature = "ivshmem")]
     /// Missing path for ivsmem device
     #[error("Error parsing --ivshmem: path missing")]
@@ -550,6 +557,7 @@ pub struct VmParams<'a> {
     pub pci_segments: Option<Vec<&'a str>>,
     pub platform: Option<&'a str>,
     pub tpm: Option<&'a str>,
+    pub display: Option<&'a str>,
     #[cfg(feature = "igvm")]
     pub igvm: Option<&'a str>,
     #[cfg(feature = "sev_snp")]
@@ -623,6 +631,7 @@ impl<'a> VmParams<'a> {
         #[cfg(feature = "guest_debug")]
         let gdb = args.contains_id("gdb");
         let tpm: Option<&str> = args.get_one::<String>("tpm").map(|x| x as &str);
+        let display: Option<&str> = args.get_one::<String>("display").map(|x| x as &str);
         #[cfg(feature = "igvm")]
         let igvm = args.get_one::<String>("igvm").map(|x| x as &str);
         #[cfg(feature = "sev_snp")]
@@ -671,6 +680,7 @@ impl<'a> VmParams<'a> {
             pci_segments,
             platform,
             tpm,
+            display,
             #[cfg(feature = "igvm")]
             igvm,
             #[cfg(feature = "sev_snp")]
@@ -3241,6 +3251,37 @@ impl TpmConfig {
     }
 }
 
+impl DisplayConfig {
+    pub const SYNTAX: &'static str = "Display and input devices \
+        \"width=<pixels>,height=<pixels>,socket=</path/to/a/socket>\"";
+
+    pub fn parse(display: &str) -> Result<Self> {
+        let mut parser = OptionParser::new();
+        parser.add("width").add("height").add("socket");
+        parser.parse(display).map_err(Error::ParseDisplay)?;
+        let width = parser
+            .convert::<u32>("width")
+            .map_err(Error::ParseDisplay)?
+            .ok_or(Error::ParseDisplayMissing)?;
+        let height = parser
+            .convert::<u32>("height")
+            .map_err(Error::ParseDisplay)?
+            .ok_or(Error::ParseDisplayMissing)?;
+        let socket = parser
+            .get("socket")
+            .map(PathBuf::from)
+            .ok_or(Error::ParseDisplayMissing)?;
+        if !is_valid_mode(width, height) {
+            return Err(Error::ParseDisplayMissing);
+        }
+        Ok(DisplayConfig {
+            width,
+            height,
+            socket,
+        })
+    }
+}
+
 impl LandlockConfig {
     pub const SYNTAX: &'static str = "Landlock parameters \
         \"path=<path/to/{file/dir}>,access=[rw]\"";
@@ -4056,6 +4097,8 @@ impl VmConfig {
             });
         }
 
+        let display = vm_params.display.map(DisplayConfig::parse).transpose()?;
+
         #[cfg(feature = "guest_debug")]
         let gdb = vm_params.gdb;
 
@@ -4110,6 +4153,7 @@ impl VmConfig {
             pci_segments,
             platform,
             tpm,
+            display,
             preserved_fds: None,
             landlock_enable: vm_params.landlock_enable,
             landlock_rules,
@@ -4244,6 +4288,7 @@ impl Clone for VmConfig {
             pci_segments: self.pci_segments.clone(),
             platform: self.platform.clone(),
             tpm: self.tpm.clone(),
+            display: self.display.clone(),
             preserved_fds: self
                 .preserved_fds
                 .as_ref()
@@ -5733,6 +5778,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             pci_segments: None,
             platform: None,
             tpm: None,
+            display: None,
             preserved_fds: None,
             net: Some(vec![
                 NetConfig {
@@ -5974,6 +6020,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
                 ..platform_fixture()
             }),
             tpm: None,
+            display: None,
             preserved_fds: None,
             net: None,
             landlock_enable: false,
@@ -6172,6 +6219,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             pci_segments: None,
             platform: None,
             tpm: None,
+            display: None,
             preserved_fds: None,
             landlock_enable: false,
             landlock_rules: None,
