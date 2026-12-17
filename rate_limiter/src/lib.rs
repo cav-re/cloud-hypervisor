@@ -175,18 +175,23 @@ impl TokenBucket {
             self.one_time_burst = 0;
         }
 
-        // Compute time passed since last refill/update.
-        let time_delta = self.last_update.elapsed().as_nanos() as u64;
-        self.last_update = Instant::now();
-
         // At each 'time_delta' nanoseconds the bucket should refill with:
         // refill_amount = (time_delta * size) / (complete_refill_time_ms * 1_000_000)
         // `processed_capacity` and `processed_refill_time` are the result of simplifying above
-        // fraction formula with their greatest-common-factor.
-        self.budget += (time_delta * self.processed_capacity) / self.processed_refill_time;
-
-        if self.budget >= self.size {
+        // fraction formula with their greatest-common-factor. The time a part token took is
+        // carried to the next call rather than dropped, as Firecracker does: a queue reducing
+        // more often than one token's time would otherwise never refill between waits.
+        let now = Instant::now();
+        let time_delta = now.saturating_duration_since(self.last_update).as_nanos();
+        let capacity = u128::from(self.processed_capacity);
+        let refill_time = u128::from(self.processed_refill_time);
+        let refilled = time_delta * capacity / refill_time;
+        if refilled >= u128::from(self.size) {
             self.budget = self.size;
+            self.last_update = now;
+        } else {
+            self.last_update += Duration::from_nanos((refilled * refill_time / capacity) as u64);
+            self.budget = cmp::min(self.budget + refilled as u64, self.size);
         }
 
         if tokens > self.budget {
