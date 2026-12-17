@@ -239,6 +239,7 @@ struct VirtioPciCfgCapInfo {
 
 #[derive(Copy, Clone)]
 pub(super) enum PciVirtioSubclass {
+    Other = 0x80,
     NonTransitionalBase = 0xff,
 }
 
@@ -510,6 +511,14 @@ impl VirtioPciDevice {
             VirtioDeviceType::Block => (
                 PciClassCode::MassStorage,
                 &PciMassStorageSubclass::MassStorage as &dyn PciSubclass,
+            ),
+            VirtioDeviceType::Gpu => (
+                PciClassCode::DisplayController,
+                &PciVirtioSubclass::Other as &dyn PciSubclass,
+            ),
+            VirtioDeviceType::Input => (
+                PciClassCode::InputDevice,
+                &PciVirtioSubclass::Other as &dyn PciSubclass,
             ),
             _ => (
                 PciClassCode::Other,
