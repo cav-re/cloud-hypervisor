@@ -14,7 +14,7 @@ sev_snp = ["mshv-ioctls"]
 [dependencies]
 anyhow = { workspace = true }
 block = { path = "../block" }
-burrow-display = { git = "https://github.com/pixec/burrow", rev = "a935bd46edd26c4c6094bb1755f4c6461d4214a0" }
+burrow-display = { git = "https://github.com/cav-re/silo", rev = "c103c65c610eba66af5610653dd8aafa58d08906" }
 byteorder = { workspace = true }
 epoll = { workspace = true }
 event_monitor = { path = "../event_monitor" }

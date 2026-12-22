@@ -389,7 +389,7 @@ checksum = "72f5acc6cb2ba439de613abc23857ec3d78374d8ed5ac84e9d11336e87da8649"
 [[package]]
 name = "burrow-display"
 version = "0.1.0"
-source = "git+https://github.com/pixec/burrow?rev=a935bd46edd26c4c6094bb1755f4c6461d4214a0#a935bd46edd26c4c6094bb1755f4c6461d4214a0"
+source = "git+https://github.com/cav-re/silo?rev=c103c65c610eba66af5610653dd8aafa58d08906#c103c65c610eba66af5610653dd8aafa58d08906"
 dependencies = [
  "libc",
  "serde",
