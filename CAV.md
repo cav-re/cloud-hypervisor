@@ -44,9 +44,9 @@ change is a new commit, a new count and a new tag.
 
 `burrow-display` is the display device model and the display socket protocol
 shared with burrowd. It is a git dependency on
-[pixec/burrow](https://github.com/pixec/burrow) pinned by `rev` in
+[cav-re/silo](https://github.com/cav-re/silo) pinned by `rev` in
 `virtio-devices/Cargo.toml`. When the display protocol or the device model
-changes in Burrow, bump the `rev` to a pushed Burrow commit, run
+changes in Cav Silo, bump the `rev` to a pushed commit of it, run
 `cargo update -p burrow-display`, and tag a new release of the branch.
 
 ## Rebasing onto a new upstream release
