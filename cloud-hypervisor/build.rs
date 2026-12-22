@@ -9,7 +9,7 @@ use std::process::Command;
 
 /// The number of commits the Cav series adds on top of the upstream release
 /// (CAV.md).
-const CAV_COMMITS: u32 = 13;
+const CAV_COMMITS: u32 = 14;
 
 fn main() {
     let mut version = "v".to_owned() + env!("CARGO_PKG_VERSION");

@@ -489,6 +489,9 @@ pub struct DiskConfig {
     pub lock_granularity: LockGranularityChoice,
     #[serde(default)]
     pub guest_block_size: Option<u32>,
+    // Microseconds each queue polls for the guest's next requests after completing some.
+    #[serde(default)]
+    pub poll_us: Option<u32>,
 }
 
 impl ApplyLandlock for DiskConfig {
