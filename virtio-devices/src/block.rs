@@ -188,6 +188,8 @@ struct BlockEpollHandler {
     access_platform: Option<Arc<dyn AccessPlatform>>,
     host_cpus: Option<Box<[usize]>>,
     acked_features: u64,
+    // How long to poll the queue for the guest's next requests after returning some.
+    poll: Duration,
 }
 
 fn has_feature(features: u64, feature_flag: u64) -> bool {
@@ -475,7 +477,7 @@ impl BlockEpollHandler {
         Err(Error::MissingEntryRequestList)
     }
 
-    fn process_queue_complete(&mut self) -> Result<()> {
+    fn process_queue_complete(&mut self, hold_notifications: bool) -> Result<()> {
         let mem = self.mem.memory();
         let mut read_bytes = Wrapping(0);
         let mut write_bytes = Wrapping(0);
@@ -597,9 +599,11 @@ impl BlockEpollHandler {
             queue
                 .add_used(mem.deref(), desc_index, len)
                 .map_err(Error::QueueAddUsed)?;
-            queue
-                .enable_notification(mem.deref())
-                .map_err(Error::QueueEnableNotification)?;
+            if !hold_notifications {
+                queue
+                    .enable_notification(mem.deref())
+                    .map_err(Error::QueueEnableNotification)?;
+            }
         }
 
         self.counters
@@ -617,6 +621,41 @@ impl BlockEpollHandler {
             .fetch_add(read_ops.0, Ordering::AcqRel);
 
         Ok(())
+    }
+
+    // After returning requests, waits up to `poll` for the guest's next ones with notifications
+    // left off, so that taking them costs the guest no exit. With nothing left in flight, turns
+    // notifications back on; otherwise the next completion comes back here.
+    fn poll_queue(&mut self, rate_limited: bool) -> result::Result<(), EpollHelperError> {
+        if !rate_limited {
+            let start = Instant::now();
+            while start.elapsed() < self.poll && !self.has_avail()? {
+                std::hint::spin_loop();
+            }
+            self.process_queue_submit_and_signal()?;
+        }
+        while self.inflight_requests.is_empty()
+            && self
+                .queue
+                .enable_notification(self.mem.memory().deref())
+                .map_err(|e| {
+                    EpollHelperError::HandleEvent(anyhow!("Failed to enable notification: {e:?}"))
+                })?
+            && !self.rate_limiter.as_ref().is_some_and(|r| r.is_blocked())
+        {
+            self.process_queue_submit_and_signal()?;
+        }
+        Ok(())
+    }
+
+    fn has_avail(&self) -> result::Result<bool, EpollHelperError> {
+        let avail = self
+            .queue
+            .avail_idx(self.mem.memory().deref(), Ordering::Acquire)
+            .map_err(|e| {
+                EpollHelperError::HandleEvent(anyhow!("Failed to read avail idx: {e:?}"))
+            })?;
+        Ok(avail.0 != self.queue.next_avail())
     }
 
     fn signal_used_queue(&self) -> result::Result<(), DeviceError> {
@@ -701,7 +740,8 @@ impl EpollHelperHandler for BlockEpollHandler {
                     EpollHelperError::HandleEvent(anyhow!("Failed to get queue event: {e:?}"))
                 })?;
 
-                if let Err(e) = self.process_queue_complete() {
+                let hold_notifications = !self.poll.is_zero();
+                if let Err(e) = self.process_queue_complete(hold_notifications) {
                     warn!("Failed to process queue (complete): {e:?}");
                 }
 
@@ -709,8 +749,10 @@ impl EpollHelperHandler for BlockEpollHandler {
 
                 let rate_limit_reached = self.rate_limiter.as_ref().is_some_and(|r| r.is_blocked());
 
-                // Process the queue only when the rate limit is not reached
-                if !rate_limit_reached {
+                if hold_notifications {
+                    self.poll_queue(rate_limit_reached)?;
+                } else if !rate_limit_reached {
+                    // Process the queue only when the rate limit is not reached
                     self.process_queue_submit_and_signal()?;
                 }
             }
@@ -760,6 +802,7 @@ pub struct Block {
     device_status: Arc<AtomicU8>,
     active_request_count: Arc<AtomicUsize>,
     draining_active_requests: Arc<AtomicBool>,
+    poll: Duration,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -802,6 +845,7 @@ impl Block {
         sparse: bool,
         lock_granularity: LockGranularityChoice,
         guest_block_size: Option<u32>,
+        poll: Duration,
     ) -> io::Result<Self> {
         let (disk_nsectors, avail_features, acked_features, config, paused) =
             if let Some(state) = state {
@@ -939,6 +983,7 @@ impl Block {
             device_status: Arc::new(AtomicU8::new(0)),
             active_request_count: Arc::new(AtomicUsize::new(0)),
             draining_active_requests: Arc::new(AtomicBool::new(false)),
+            poll,
         })
     }
 
@@ -1220,6 +1265,7 @@ impl VirtioDevice for Block {
                 access_platform: self.common.access_platform(),
                 host_cpus: self.queue_affinity.get(&queue_idx).cloned(),
                 acked_features: self.common.acked_features,
+                poll: self.poll,
                 active_request_count: Arc::clone(&self.active_request_count),
                 draining_active_requests: Arc::clone(&self.draining_active_requests),
             };
@@ -1434,6 +1480,7 @@ mod tests {
             access_platform: None,
             host_cpus: None,
             acked_features: 0,
+            poll: Duration::ZERO,
         };
 
         handler.process_queue_submit().unwrap();

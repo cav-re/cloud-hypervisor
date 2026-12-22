@@ -1511,7 +1511,7 @@ impl DiskConfig {
          queue_affinity=<list_of_queue_indices_with_their_associated_cpuset>,\
          serial=<serial_number>,backing_files=on|off,sparse=on|off,\
          image_type=<raw,qcow2,vhd,vhdx,vmdk>,lock_granularity=byte-range|full,\
-         guest_block_size=<size_in_bytes>";
+         guest_block_size=<size_in_bytes>,poll_us=<microseconds>";
 
     pub fn parse(disk: &str) -> Result<Self> {
         let mut parser = OptionParser::new();
@@ -1539,6 +1539,7 @@ impl DiskConfig {
             .add("image_type")
             .add("lock_granularity")
             .add("guest_block_size")
+            .add("poll_us")
             .add_all(PciDeviceCommonConfig::OPTIONS_IOMMU);
 
         parser.parse(disk).map_err(Error::ParseDisk)?;
@@ -1639,6 +1640,7 @@ impl DiskConfig {
         let guest_block_size = parser
             .convert::<u32>("guest_block_size")
             .map_err(Error::ParseDisk)?;
+        let poll_us = parser.convert::<u32>("poll_us").map_err(Error::ParseDisk)?;
 
         let bw_tb_config = if bw_size != 0 && bw_refill_time != 0 {
             Some(TokenBucketConfig {
@@ -1694,6 +1696,7 @@ impl DiskConfig {
             image_type,
             lock_granularity,
             guest_block_size,
+            poll_us,
         })
     }
 
@@ -4693,6 +4696,7 @@ mod tests {
             image_type: ImageType::Unknown,
             lock_granularity: LockGranularityChoice::default(),
             guest_block_size: None,
+            poll_us: None,
         }
     }
 

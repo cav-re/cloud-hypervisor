@@ -28,7 +28,7 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 #[cfg(not(target_arch = "riscv64"))]
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use std::{iter, path, result, sync};
 
 use acpi_tables::sdt::GenericAddress;
@@ -2993,6 +2993,7 @@ impl DeviceManager {
                 disk_cfg.sparse,
                 disk_cfg.lock_granularity,
                 disk_cfg.guest_block_size,
+                Duration::from_micros(disk_cfg.poll_us.unwrap_or(0).into()),
             )
             .map_err(DeviceManagerError::CreateVirtioBlock)?;
 

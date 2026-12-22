@@ -15,7 +15,9 @@ The series on `cav/v54.1` adds:
 - CPUID bits that a VM config hides from its guest
   (`cpus.features.cpuid_masks`);
 - an on-demand memory restore that fills memory in runs and huge pages, leaves
-  out memory the guest gave back, and lets a snapshot wait for it to finish.
+  out memory the guest gave back, and lets a snapshot wait for it to finish;
+- a disk option, `poll_us`, for which each disk queue polls for the guest's
+  next requests after completing some.
 
 ## Version
 

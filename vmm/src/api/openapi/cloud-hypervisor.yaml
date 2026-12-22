@@ -1296,6 +1296,10 @@ components:
           $ref: "#/components/schemas/LockGranularity"
         guest_block_size:
           type: integer
+        poll_us:
+          type: integer
+          format: int32
+          description: Microseconds each queue polls for the guest's next requests after completing some; 0 turns polling off.
 
     NetConfig:
       type: object
