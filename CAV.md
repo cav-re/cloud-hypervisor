@@ -17,7 +17,9 @@ The series on `cav/v54.1` adds:
 - an on-demand memory restore that fills memory in runs and huge pages, leaves
   out memory the guest gave back, and lets a snapshot wait for it to finish;
 - a disk option, `poll_us`, for which each disk queue polls for the guest's
-  next requests after completing some.
+  next requests after completing some;
+- snapshots that write only the guest memory resident in the host, leaving
+  the rest of the memory file as holes.
 
 ## Version
 

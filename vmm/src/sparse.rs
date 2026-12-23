@@ -121,6 +121,74 @@ pub fn write_region_sparse(
     Ok(true)
 }
 
+/// Write the pages of `[addr, addr+len)` this process holds resident to
+/// `dst` at `dst_offset`, leaving the rest as holes: memory never touched,
+/// or given back, reads as zeroes. Only for memory that cannot be swapped
+/// out, which `mincore` would count as absent. `dst` must already be sized.
+/// Returns `Ok(false)` if `mincore` refuses the range, for the caller to
+/// write it densely.
+///
+/// # Safety
+///
+/// `[addr, addr+len)` must be mapped in this process and not change while
+/// this runs.
+pub unsafe fn write_resident(
+    addr: *const u8,
+    len: u64,
+    dst: &File,
+    dst_offset: u64,
+) -> io::Result<bool> {
+    const WINDOW: u64 = 1 << 30;
+    const CHUNK: u64 = 8 << 20;
+    // SAFETY: sysconf has no preconditions.
+    let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as u64;
+    let mut present = Vec::new();
+    let mut window = 0;
+    while window < len {
+        let size = (len - window).min(WINDOW);
+        present.clear();
+        present.resize(size.div_ceil(page) as usize, 0u8);
+        // SAFETY: the window lies in the mapping the caller vouches for, and
+        // `present` holds a byte for each of its pages.
+        let ok = unsafe {
+            libc::mincore(
+                addr.add(window as usize) as *mut libc::c_void,
+                size as usize,
+                present.as_mut_ptr(),
+            )
+        } == 0;
+        if !ok {
+            if window == 0 {
+                return Ok(false);
+            }
+            return Err(io::Error::last_os_error());
+        }
+        let mut index = 0;
+        while index < present.len() {
+            if present[index] & 1 == 0 {
+                index += 1;
+                continue;
+            }
+            let first = index;
+            while index < present.len() && present[index] & 1 != 0 {
+                index += 1;
+            }
+            let start = window + first as u64 * page;
+            let end = (window + index as u64 * page).min(len);
+            let mut at = start;
+            while at < end {
+                let n = (end - at).min(CHUNK);
+                // SAFETY: `[at, at+n)` is resident memory of the mapping.
+                let bytes = unsafe { std::slice::from_raw_parts(addr.add(at as usize), n as usize) };
+                dst.write_all_at(bytes, dst_offset + at)?;
+                at += n;
+            }
+        }
+        window += size;
+    }
+    Ok(true)
+}
+
 /// Copy `[src_offset, src_offset+len)` of `src` to `dst` at `dst_offset`,
 /// keeping `dst` sparse when the source filesystem supports `SEEK_HOLE` and
 /// falling back to a dense byte copy otherwise (e.g. hugetlbfs). `dst` must

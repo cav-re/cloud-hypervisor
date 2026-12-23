@@ -58,7 +58,7 @@ use crate::coredump::{
 };
 use crate::migration::transport::SocketStream;
 use crate::migration::url_to_path;
-use crate::sparse::{next_data_extent, write_region_sparse};
+use crate::sparse::{next_data_extent, write_region_sparse, write_resident};
 use crate::uffd::{
     self, FileUffdMemorySource, SocketUffdMemorySource, Uffd, UffdMemorySource, UffdRange,
 };
@@ -3919,6 +3919,24 @@ impl Transportable for MemoryManager {
                     range.length,
                 )
                 .context("Error writing sparse memory snapshot region")
+                .map_err(MigratableError::MigrateSend)?;
+            }
+
+            // Anonymous memory: only the pages the guest has resident. The
+            // node keeps guest memory out of swap, so the rest is zeroes.
+            if sparse_layout
+                && !wrote_sparse
+                && let Some(region) = guest_memory.find_region(GuestAddress(range.gpa))
+                && region.file_offset().is_none()
+                && range.gpa + range.length <= region.start_addr().raw_value() + region.len()
+                && let Ok(host) = guest_memory.get_host_address(GuestAddress(range.gpa))
+            {
+                // SAFETY: the range lies within one region this process maps,
+                // and the guest is paused while it is written.
+                wrote_sparse = unsafe {
+                    write_resident(host.cast_const(), range.length, &memory_file, file_cursor)
+                }
+                .context("Error writing resident memory snapshot region")
                 .map_err(MigratableError::MigrateSend)?;
             }
 
