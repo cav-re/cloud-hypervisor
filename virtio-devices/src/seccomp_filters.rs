@@ -330,14 +330,31 @@ fn display_socket_thread_rules() -> Vec<(i64, Vec<SeccompRule>)> {
         (libc::SYS_ppoll, vec![]),
         (libc::SYS_recvmsg, vec![]),
         (libc::SYS_sendmsg, vec![]),
-        (libc::SYS_setsockopt, vec![]),
+        (
+            libc::SYS_setsockopt,
+            or![and![
+                Cond::new(1, ArgLen::Dword, Eq, libc::SOL_SOCKET as u64).unwrap(),
+                Cond::new(2, ArgLen::Dword, Eq, libc::SO_SNDTIMEO as u64).unwrap()
+            ]],
+        ),
     ]
 }
 
 fn virtio_gpu_thread_rules() -> Vec<(i64, Vec<SeccompRule>)> {
     vec![
         (libc::SYS_ftruncate, vec![]),
-        (libc::SYS_memfd_create, vec![]),
+        (
+            libc::SYS_memfd_create,
+            or![and![
+                Cond::new(
+                    1,
+                    ArgLen::Dword,
+                    Eq,
+                    (libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING) as u64
+                )
+                .unwrap()
+            ]],
+        ),
     ]
 }
 
@@ -451,5 +468,70 @@ pub fn get_seccomp_filter(
         )
         .and_then(|filter| filter.try_into())
         .map_err(Error::Backend),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+    use std::os::fd::{FromRawFd, OwnedFd};
+    use std::os::unix::net::UnixStream;
+    use std::thread;
+    use std::time::Duration;
+
+    use seccompiler::{SeccompAction, apply_filter};
+
+    use super::{Thread, get_seccomp_filter};
+
+    /// Runs `f` on a thread under `thread`'s filter, which fails any other
+    /// call with EPERM.
+    fn under_filter<T: Send + 'static>(
+        thread: Thread,
+        f: impl FnOnce() -> T + Send + 'static,
+    ) -> T {
+        let filter = get_seccomp_filter(&SeccompAction::Errno(libc::EPERM as u32), thread).unwrap();
+        thread::spawn(move || {
+            apply_filter(&filter).unwrap();
+            f()
+        })
+        .join()
+        .unwrap()
+    }
+
+    fn memfd(flags: libc::c_uint) -> Option<i32> {
+        // SAFETY: the name is NUL-terminated.
+        let fd = unsafe { libc::memfd_create(c"test".as_ptr(), flags) };
+        if fd < 0 {
+            return io::Error::last_os_error().raw_os_error();
+        }
+        // SAFETY: memfd_create returned a descriptor nothing else owns.
+        drop(unsafe { OwnedFd::from_raw_fd(fd) });
+        None
+    }
+
+    #[test]
+    fn gpu_thread_makes_only_sealable_close_on_exec_memfds() {
+        let errors = under_filter(Thread::VirtioGpu, || {
+            [
+                memfd(libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING),
+                memfd(libc::MFD_CLOEXEC),
+                memfd(libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING | libc::MFD_HUGETLB),
+            ]
+        });
+        assert_eq!(errors, [None, Some(libc::EPERM), Some(libc::EPERM)]);
+    }
+
+    #[test]
+    fn display_socket_thread_sets_only_its_send_timeout() {
+        let (stream, _peer) = UnixStream::pair().unwrap();
+        let errors = under_filter(Thread::DisplaySocket, move || {
+            let timeout = Some(Duration::from_secs(1));
+            [
+                stream.set_write_timeout(timeout),
+                stream.set_read_timeout(timeout),
+            ]
+            .map(|result| result.err().and_then(|e| e.raw_os_error()))
+        });
+        assert_eq!(errors, [None, Some(libc::EPERM)]);
     }
 }
