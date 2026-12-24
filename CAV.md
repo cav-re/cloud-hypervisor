@@ -4,7 +4,7 @@ This fork carries the Cloud Hypervisor changes that Cav Silo nodes run. Each
 `cav/<release>` branch is the upstream release tag with the Cav series on
 top. The default branch is the one current nodes build.
 
-The series on `cav/v54.1` adds:
+The series on `cav/v54.2` adds:
 
 - the `burrow-display` virtio-gpu and virtio-input devices, and `--display`
   to attach them;
@@ -19,15 +19,24 @@ The series on `cav/v54.1` adds:
 - a disk option, `poll_us`, for which each disk queue polls for the guest's
   next requests after completing some;
 - snapshots that write only the guest memory resident in the host, leaving
-  the rest of the memory file as holes.
+  the rest of the memory file as holes;
+- seccomp rules that let the GPU thread create only sealable close-on-exec
+  memfds and the display socket thread set only its send timeout.
+
+It also carries fixes from later upstream releases that apply to this one.
+Each is a cherry-pick (`git cherry-pick -x`) that keeps its upstream author and
+message and names the upstream commit, and each counts towards `CAV_COMMITS`.
+A rebase onto a release that already contains one drops it from the series.
 
 ## Version
 
 A build reports the upstream release followed by `-burrow.<count>+<commit>`,
-for example `v54.1.0-burrow.12+0123abcd`:
+for example `v54.2.0-burrow.35+0123abcd`:
 
 - `count` is the number of commits on this branch on top of the upstream tag,
-  `CAV_COMMITS` in `cloud-hypervisor/build.rs`;
+  `CAV_COMMITS` in `cloud-hypervisor/build.rs`. It counts from the upstream
+  tag the branch starts at, so a rebase onto a new release sets it to the
+  length of the new series;
 - `commit` is the first 8 hex digits of the commit the source was taken from.
   `git archive`, and so a GitHub source tarball, writes it into
   `cloud-hypervisor/cav-commit`; a build in a git checkout asks git for
@@ -40,7 +49,7 @@ binary has, so `CAV_COMMITS` must equal the number of commits in the series.
 ## Tags
 
 Each release of the branch is an annotated tag `<release>-cav.<count>`, for
-example `v54.1-cav.12`, on the last commit of the series. Nodes build from that
+example `v54.2-cav.35`, on the last commit of the series. Nodes build from that
 tag's source tarball and pin its checksum. A published tag is never moved: a
 change is a new commit, a new count and a new tag.
 
