@@ -8,7 +8,7 @@ use std::{env, fs};
 
 /// The number of commits the Cav series adds on top of the upstream release
 /// (CAV.md).
-const CAV_COMMITS: u32 = 37;
+const CAV_COMMITS: u32 = 38;
 
 /// The format of the saved state this build writes and reads (CAV.md).
 const SNAPSHOT_FORMAT: u32 = 1;
