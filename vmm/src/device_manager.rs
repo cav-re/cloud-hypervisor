@@ -3186,8 +3186,12 @@ impl DeviceManager {
                 ))
             };
             virtio_net.lock().unwrap().set_rate_limiters(
-                net_cfg.rx_rate_limiter_config.or(net_cfg.rate_limiter_config),
-                net_cfg.tx_rate_limiter_config.or(net_cfg.rate_limiter_config),
+                net_cfg
+                    .rx_rate_limiter_config
+                    .or(net_cfg.rate_limiter_config),
+                net_cfg
+                    .tx_rate_limiter_config
+                    .or(net_cfg.rate_limiter_config),
             );
             self.net_devices.push(Arc::clone(&virtio_net));
 

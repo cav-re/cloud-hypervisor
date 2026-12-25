@@ -10,9 +10,9 @@
 //! not support sparse-seek.
 
 use std::fs::File;
-use std::io;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 use std::os::unix::fs::FileExt;
+use std::{io, slice};
 
 /// Find the next populated (data) extent in `[cursor, end)` of `fd`,
 /// driven by `lseek(SEEK_DATA)` / `lseek(SEEK_HOLE)`. Returns
@@ -179,7 +179,7 @@ pub unsafe fn write_resident(
             while at < end {
                 let n = (end - at).min(CHUNK);
                 // SAFETY: `[at, at+n)` is resident memory of the mapping.
-                let bytes = unsafe { std::slice::from_raw_parts(addr.add(at as usize), n as usize) };
+                let bytes = unsafe { slice::from_raw_parts(addr.add(at as usize), n as usize) };
                 dst.write_all_at(bytes, dst_offset + at)?;
                 at += n;
             }

@@ -19,7 +19,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier};
 use std::time::{Duration, Instant};
-use std::{io, mem, result, thread};
+use std::{hint, io, mem, result, thread};
 
 use anyhow::anyhow;
 use block::async_io::{AsyncIo, AsyncIoError};
@@ -639,7 +639,7 @@ impl BlockEpollHandler {
         if !rate_limited {
             let start = Instant::now();
             while start.elapsed() < self.poll && !self.has_avail()? {
-                std::hint::spin_loop();
+                hint::spin_loop();
             }
             self.process_queue_submit_and_signal()?;
         }
@@ -827,9 +827,10 @@ impl Block {
     /// Gives the disk's limiter new buckets while the guest runs. Only a disk
     /// created with a limiter has one to change.
     pub fn update_rate_limiter(&self, config: RateLimiterConfig) -> io::Result<()> {
-        let group = self.rate_limiter.as_ref().ok_or_else(|| {
-            io::Error::other(format!("disk {} has no rate limiter", self.id))
-        })?;
+        let group = self
+            .rate_limiter
+            .as_ref()
+            .ok_or_else(|| io::Error::other(format!("disk {} has no rate limiter", self.id)))?;
         let (bytes, ops) = config.bucket_updates();
         group.update_buckets(bytes, ops);
         Ok(())

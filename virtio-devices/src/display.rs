@@ -11,10 +11,9 @@ use std::fmt::Debug;
 use std::os::unix::io::AsRawFd;
 use std::os::unix::net::UnixListener;
 use std::path::Path;
-use std::result;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Barrier};
-use std::{fs, io, thread};
+use std::{fs, io, result, thread};
 
 use anyhow::anyhow;
 use burrow_display::gpu::{self, Gpu as GpuModel, GpuState};

@@ -473,11 +473,10 @@ pub fn get_seccomp_filter(
 
 #[cfg(test)]
 mod tests {
-    use std::io;
     use std::os::fd::{FromRawFd, OwnedFd};
     use std::os::unix::net::UnixStream;
-    use std::thread;
     use std::time::Duration;
+    use std::{io, thread};
 
     use seccompiler::{SeccompAction, apply_filter};
 

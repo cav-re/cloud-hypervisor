@@ -48,7 +48,7 @@ use std::os::unix::io::{AsRawFd, RawFd};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
-use std::{cmp, io};
+use std::{cmp, io, mem};
 
 use log::error;
 use thiserror::Error;
@@ -334,7 +334,7 @@ impl RateLimiterInner {
     // How long the timer has left before it fires.
     fn timer_left(&self) -> Duration {
         // SAFETY: an all-zero itimerspec is valid.
-        let mut spec: libc::itimerspec = unsafe { std::mem::zeroed() };
+        let mut spec: libc::itimerspec = unsafe { mem::zeroed() };
         // SAFETY: the fd is this limiter's timerfd and spec outlives the call.
         if unsafe { libc::timerfd_gettime(self.timer_fd.as_raw_fd(), &mut spec) } < 0 {
             return Duration::ZERO;

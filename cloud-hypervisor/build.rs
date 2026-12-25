@@ -3,13 +3,12 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 
-use std::env;
-use std::fs;
 use std::process::Command;
+use std::{env, fs};
 
 /// The number of commits the Cav series adds on top of the upstream release
 /// (CAV.md).
-const CAV_COMMITS: u32 = 35;
+const CAV_COMMITS: u32 = 36;
 
 fn main() {
     let mut version = "v".to_owned() + env!("CARGO_PKG_VERSION");
