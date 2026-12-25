@@ -8,7 +8,10 @@ use std::{env, fs};
 
 /// The number of commits the Cav series adds on top of the upstream release
 /// (CAV.md).
-const CAV_COMMITS: u32 = 36;
+const CAV_COMMITS: u32 = 37;
+
+/// The format of the saved state this build writes and reads (CAV.md).
+const SNAPSHOT_FORMAT: u32 = 1;
 
 fn main() {
     let mut version = "v".to_owned() + env!("CARGO_PKG_VERSION");
@@ -23,13 +26,16 @@ fn main() {
     }
 
     // Append CH_EXTRA_VERSION to version if it is set, and otherwise the Cav
-    // series this build carries.
+    // series this build carries and its snapshot format.
     let extra_version = match env::var("CH_EXTRA_VERSION") {
         Ok(extra_version) => {
             println!("cargo:rerun-if-env-changed=CH_EXTRA_VERSION");
             extra_version
         }
-        Err(_) => format!("burrow.{CAV_COMMITS}+{}", cav_commit()),
+        Err(_) => format!(
+            "burrow.{CAV_COMMITS}+{}.snapshot.{SNAPSHOT_FORMAT}",
+            cav_commit()
+        ),
     };
     version.push_str(&format!("-{extra_version}"));
 

@@ -30,8 +30,9 @@ A rebase onto a release that already contains one drops it from the series.
 
 ## Version
 
-A build reports the upstream release followed by `-burrow.<count>+<commit>`,
-for example `v54.2.0-burrow.35+0123abcd`:
+A build reports the upstream release followed by
+`-burrow.<count>+<commit>.snapshot.<format>`, for example
+`v54.2.0-burrow.37+0123abcd.snapshot.1`:
 
 - `count` is the number of commits on this branch on top of the upstream tag,
   `CAV_COMMITS` in `cloud-hypervisor/build.rs`. It counts from the upstream
@@ -40,11 +41,31 @@ for example `v54.2.0-burrow.35+0123abcd`:
 - `commit` is the first 8 hex digits of the commit the source was taken from.
   `git archive`, and so a GitHub source tarball, writes it into
   `cloud-hypervisor/cav-commit`; a build in a git checkout asks git for
-  `HEAD`.
+  `HEAD`;
+- `format` is the snapshot format, below.
 
-Setting `CH_EXTRA_VERSION` replaces the suffix. A snapshot restores only under
-the version that wrote it, and nodes read the count to tell which features the
-binary has, so `CAV_COMMITS` must equal the number of commits in the series.
+Setting `CH_EXTRA_VERSION` replaces the suffix. Nodes read the count to tell
+which features the binary has, so `CAV_COMMITS` must equal the number of
+commits in the series.
+
+## Snapshot format
+
+`SNAPSHOT_FORMAT` in `cloud-hypervisor/build.rs` names the saved state a build
+writes and reads. Cav Silo restores a snapshot under any build that reports
+the same format, across counts, commits and upstream releases, and under no
+other.
+
+The commit that changes saved state raises it by one: the `state.json` of the
+VM or of any device, the `config.json` a restore reads, the layout of the
+memory files, or what a restore needs from its caller. A rebase onto an
+upstream release whose saved state differs from the branch it replaces raises
+it as well: Cloud Hypervisor makes no promise to restore another release's
+snapshots, so the rebase checks the state each device saves. The format never
+goes down and never restarts.
+
+Format 1 is what `v54.1-cav.14` writes, and what `v54.2` still writes: v54.2
+changes no saved state, and a snapshot written with only the guest's resident
+memory reads back as before.
 
 ## Tags
 
@@ -67,7 +88,8 @@ changes in Cav Silo, bump the `rev` to a pushed commit of it, run
 1. Fetch the upstream tag and create `cav/<new release>` from it.
 2. Cherry-pick the series from the current `cav/` branch in order, resolving
    conflicts commit by commit so that each commit builds.
-3. Update `CAV_COMMITS` if the number of commits changed.
+3. Update `CAV_COMMITS` if the number of commits changed, and raise
+   `SNAPSHOT_FORMAT` if the new release changes saved state.
 4. Build with `cargo build --release --locked --target <arch>-unknown-linux-musl
    --bin cloud-hypervisor` and check that `cloud-hypervisor --version` reports
    the expected suffix.
